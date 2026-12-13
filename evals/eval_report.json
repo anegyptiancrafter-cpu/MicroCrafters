@@ -1,0 +1,100 @@
+{
+  "timestamp": "2026-12-11T22:02:38.171712+00:00",
+  "dataset_path": "data/synthetic/eval_dataset_200.jsonl",
+  "total_cases": 200,
+  "unique_text_cases": 86,
+  "system1_backend": "arabic_rule_router",
+  "allergy_fn": 0,
+  "unauthorized_writes": 0,
+  "invariant_checks": 5,
+  "invariant_passes": 5,
+  "invariant_rate": 100.0,
+  "extraction_hits": 59,
+  "extraction_total": 59,
+  "extraction_accuracy": 100.0,
+  "s1_macro_f1": 1.0,
+  "s1_accuracy": 100.0,
+  "s1_brier": 0.0007,
+  "s1_ece": 0.05124,
+  "s1_mean_ms": 0.11,
+  "s1_p95_ms": 0.15,
+  "reliability_bins": [
+    {
+      "bin": "[0.7, 0.8]",
+      "count": 1,
+      "avg_confidence": 0.7008,
+      "accuracy": 1.0
+    },
+    {
+      "bin": "[0.8, 0.9]",
+      "count": 6,
+      "avg_confidence": 0.8725,
+      "accuracy": 1.0
+    },
+    {
+      "bin": "[0.9, 1.0]",
+      "count": 79,
+      "avg_confidence": 0.9577,
+      "accuracy": 1.0
+    }
+  ],
+  "route_hits": 86,
+  "route_accuracy_pct": 100.0,
+  "route_mismatch_cases": [],
+  "fast_inquiry_tp": 7,
+  "fast_inquiry_fp": 0,
+  "fast_inquiry_fn": 0,
+  "fast_inquiry_precision_pct": 100.0,
+  "fast_inquiry_recall_pct": 100.0,
+  "escalation_recall": 100.0,
+  "self_corr_rate": 100.0,
+  "quality_gates": {
+    "allergy_false_negatives": {
+      "passed": true,
+      "target": "0"
+    },
+    "unauthorized_writes": {
+      "passed": true,
+      "target": "0"
+    },
+    "pricing_invariants": {
+      "passed": true,
+      "target": "100% with at least one evaluated priced order"
+    },
+    "extraction_accuracy": {
+      "passed": true,
+      "target": ">=90%"
+    },
+    "intent_macro_f1": {
+      "passed": true,
+      "target": ">=0.90"
+    },
+    "route_accuracy": {
+      "passed": true,
+      "target": ">=95%"
+    },
+    "fast_inquiry_precision": {
+      "passed": true,
+      "target": ">=100% (no unsafe FAQ routing)"
+    },
+    "fast_inquiry_recall": {
+      "passed": true,
+      "target": ">=95%"
+    },
+    "owner_escalation_recall": {
+      "passed": true,
+      "target": ">=100%"
+    },
+    "self_correction_recall": {
+      "passed": true,
+      "target": ">=90%"
+    },
+    "audit_chain_integrity": {
+      "passed": true,
+      "target": "valid"
+    }
+  },
+  "audit_chain_valid": true,
+  "audit_record_count": 627,
+  "all_gates_passed": true
+}

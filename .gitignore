@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+
+# build/runtime artifacts
+web/node_modules/
+web/dist/
+data/runtime/
+.deepeval/
+*.egg-info/
+_env*
+*.patch
+
+vercel.env

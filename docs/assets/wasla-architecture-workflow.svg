@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1640" role="img" aria-labelledby="title desc">
+<title id="title">WASLA full application architecture and workflow</title>
+<desc id="desc">Channels converge on a durable LangGraph workflow. Speech and text are ingested, System 1 chooses a safe route, orders pass extraction, deterministic slot completion, customer confirmation, untrusted planning and deterministic validation. Owner approval gates all external writes. SQLite, integrations, fallback providers and audit support the workflow.</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#07111f"/><stop offset="1" stop-color="#101b2d"/></linearGradient>
+  <linearGradient id="hero" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#122b40"/><stop offset="1" stop-color="#17213d"/></linearGradient>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#8ea5c2"/></marker>
+  <marker id="arrowGreen" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#34d399"/></marker>
+  <marker id="arrowAmber" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#f6bd60"/></marker>
+  <style>
+    text{font-family:Inter,Arial,sans-serif;fill:#e8eef7}.muted{fill:#a9bad0}.small{font-size:15px}.body{font-size:17px}.title{font-size:22px;font-weight:700}.section{font-size:16px;font-weight:700;letter-spacing:1.4px;fill:#91a8c4}.head{font-size:34px;font-weight:800;letter-spacing:.3px}.subhead{font-size:17px;fill:#b6c6d9}.card{fill:#101e31;stroke:#2a405b;stroke-width:2}.cardBlue{fill:#102840;stroke:#3975a5;stroke-width:2}.cardGreen{fill:#102b2a;stroke:#2c846d;stroke-width:2}.cardAmber{fill:#302719;stroke:#ad7b2c;stroke-width:2}.cardRed{fill:#301f2a;stroke:#a84d67;stroke-width:2}.cardViolet{fill:#231f38;stroke:#735fb3;stroke-width:2}.line{fill:none;stroke:#8ea5c2;stroke-width:3;marker-end:url(#arrow)}.lineGreen{fill:none;stroke:#34d399;stroke-width:3;marker-end:url(#arrowGreen)}.lineAmber{fill:none;stroke:#f6bd60;stroke-width:3;marker-end:url(#arrowAmber)}.dash{stroke-dasharray:8 8}.pill{fill:#1c3048;stroke:#354c68;stroke-width:1.3}
+  </style>
+</defs>
+<rect width="1600" height="1640" rx="26" fill="url(#bg)"/>
+<text x="800" y="54" class="head" text-anchor="middle">WASLA · FULL ARCHITECTURE &amp; WORKFLOW</text>
+<text x="800" y="84" class="subhead" text-anchor="middle">Voice/text in · deterministic, owner-approved bakery operations out</text>
+
+<!-- ingress -->
+<text x="55" y="125" class="section">01  CHANNELS &amp; INGRESS</text>
+<rect x="50" y="143" width="1500" height="130" rx="18" class="card"/>
+<g>
+  <rect x="75" y="165" width="340" height="85" rx="13" class="pill"/><text x="245" y="197" class="title" text-anchor="middle">Telegram</text><text x="245" y="224" class="small muted" text-anchor="middle">polling / webhook · customer + owner</text>
+  <rect x="440" y="165" width="340" height="85" rx="13" class="pill"/><text x="610" y="197" class="title" text-anchor="middle">WhatsApp</text><text x="610" y="224" class="small muted" text-anchor="middle">Cloud API webhook · audio + text</text>
+  <rect x="805" y="165" width="340" height="85" rx="13" class="pill"/><text x="975" y="197" class="title" text-anchor="middle">Workbench Console</text><text x="975" y="224" class="small muted" text-anchor="middle">FastAPI UI · chat, audio, approvals</text>
+  <rect x="1170" y="165" width="340" height="85" rx="13" class="pill"/><text x="1340" y="197" class="title" text-anchor="middle">CLI / simulator</text><text x="1340" y="224" class="small muted" text-anchor="middle">local testing · same workflow engine</text>
+</g>
+<path d="M800 274 V300" class="line"/>
+
+<!-- normalize and route -->
+<rect x="120" y="305" width="600" height="145" rx="18" class="cardBlue"/>
+<text x="420" y="340" class="title" text-anchor="middle">Unified channel adapter · handle_inbound()</text>
+<text x="150" y="373" class="body muted">• Verify / normalize message and preserve thread identity</text>
+<text x="150" y="401" class="body muted">• Audio → STT provider / local fallback → transcript</text>
+<text x="150" y="429" class="body muted">• Persist and resume against durable LangGraph state</text>
+<path d="M725 377 H875" class="line"/>
+<rect x="880" y="305" width="600" height="145" rx="18" class="cardViolet"/>
+<text x="1180" y="340" class="title" text-anchor="middle">System 1 triage + safety policy</text>
+<text x="910" y="373" class="body muted">• Intent + confidence / conformal prediction set</text>
+<text x="910" y="401" class="body muted">• Context-aware rules; allergy, cancel, complaint signals</text>
+<text x="910" y="429" class="body muted">• Select route before planner or side effects can run</text>
+
+<!-- branch -->
+<path d="M1180 452 V482 H270 V505" class="line"/>
+<path d="M1180 482 H800 V505" class="line"/>
+<path d="M1180 482 H1330 V505" class="lineAmber"/>
+<text x="285" y="494" class="small muted">inquiry</text><text x="800" y="494" class="small muted">greeting / out of scope</text><text x="1320" y="494" class="small" fill="#f6bd60">order / safety / owner</text>
+
+<rect x="55" y="510" width="430" height="170" rx="18" class="cardGreen"/>
+<text x="270" y="546" class="title" text-anchor="middle">FAST_INQUIRY · read-only</text>
+<text x="85" y="580" class="body muted">Catalog, menu match, delivery zones/fees</text><text x="85" y="609" class="body muted">No write tools · no owner approval</text><text x="85" y="650" class="small" fill="#67e8b5">Reply to customer → END</text>
+<rect x="585" y="510" width="430" height="170" rx="18" class="card"/>
+<text x="800" y="546" class="title" text-anchor="middle">CHITCHAT · concise reply</text>
+<text x="615" y="580" class="body muted">Greeting / unrelated request</text><text x="615" y="609" class="body muted">No order mutation or unsupported claims</text><text x="615" y="650" class="small muted">Reply to customer → END</text>
+<rect x="1115" y="510" width="430" height="170" rx="18" class="cardAmber"/>
+<text x="1330" y="546" class="title" text-anchor="middle">OWNER-GATED ROUTES</text>
+<text x="1145" y="580" class="body muted">New/edit/repeat order → order workflow</text><text x="1145" y="609" class="body muted">Allergy / cancel / complaint → escalation</text><text x="1145" y="650" class="small muted">Owner ops → aggregation / procurement</text>
+
+<!-- order pipeline -->
+<text x="55" y="725" class="section">02  ORDER PATH · CUSTOMER-DRAFT CONTROL BEFORE OWNER APPROVAL</text>
+<path d="M1330 682 V710 H800 V750" class="line"/>
+<rect x="45" y="750" width="285" height="180" rx="16" class="cardBlue"/>
+<text x="187" y="786" class="title" text-anchor="middle">Extract &amp; merge</text><text x="70" y="821" class="body muted">System 2 extracts fields</text><text x="70" y="851" class="body muted">merge_order_draft()</text><text x="70" y="891" class="small muted">Retain existing draft context</text>
+<path d="M332 840 H362" class="line"/>
+<rect x="370" y="750" width="285" height="180" rx="16" class="cardBlue"/>
+<text x="512" y="786" class="title" text-anchor="middle">Deterministic slot gate</text><text x="395" y="821" class="body muted">One missing field / turn</text><text x="395" y="851" class="body muted">Item → quantity → date/time</text><text x="395" y="881" class="small muted">Fulfilment → zone/address → name</text>
+<path d="M657 840 H687" class="line"/>
+<rect x="695" y="750" width="285" height="180" rx="16" class="cardGreen"/>
+<text x="837" y="786" class="title" text-anchor="middle">Customer echo</text><text x="720" y="821" class="body muted">Deterministic quote / summary</text><text x="720" y="851" class="body muted">Customer confirms or edits</text><text x="720" y="891" class="small" fill="#67e8b5">Edit / missing slot ↺ draft</text>
+<path d="M982 840 H1012" class="line"/>
+<rect x="1020" y="750" width="255" height="180" rx="16" class="cardViolet"/>
+<text x="1147" y="786" class="title" text-anchor="middle">LLM planner</text><text x="1044" y="821" class="body muted">Untrusted proposal only</text><text x="1044" y="851" class="body muted">Phase-scoped read/compute</text><text x="1044" y="891" class="small muted">Cannot invoke write tools</text>
+<path d="M1277 840 H1307" class="line"/>
+<rect x="1315" y="750" width="240" height="180" rx="16" class="cardAmber"/>
+<text x="1435" y="786" class="title" text-anchor="middle">Trusted executor</text><text x="1337" y="821" class="body muted">Validate plan / guards</text><text x="1337" y="851" class="body muted">Price · BOM · oven</text><text x="1337" y="891" class="small muted">fact_ledger grounding</text>
+
+<!-- paths into approval -->
+<path d="M1435 932 V970 H320 V1000" class="lineAmber"/>
+<path d="M1330 682 V960 H320 V1000" class="lineAmber"/>
+<path d="M1190 682 V715 H187 V750" class="line"/>
+<text x="1015" y="960" class="small" fill="#f6bd60">confirmed order / owner ops / escalation → approval card</text>
+<text x="55" y="995" class="section">03  DURABLE HUMAN-IN-THE-LOOP · NO BUSINESS-STATE WRITE BEFORE APPROVAL</text>
+<rect x="95" y="1015" width="450" height="135" rx="18" class="cardAmber"/>
+<text x="320" y="1053" class="title" text-anchor="middle">Dispatch approval card</text><text x="125" y="1085" class="body muted">Idempotent card registration + delivery</text><text x="125" y="1117" class="body muted">SQLite claim / dedupe protects retries</text>
+<path d="M548 1083 H625" class="lineAmber"/>
+<rect x="635" y="1015" width="420" height="135" rx="18" class="cardAmber"/>
+<text x="845" y="1053" class="title" text-anchor="middle">LangGraph interrupt()</text><text x="665" y="1085" class="body muted">Durable checkpoint waits for owner</text><text x="665" y="1117" class="body muted">Approve · edit · reject</text>
+<path d="M1058 1083 H1059" class="lineAmber"/>
+<path d="M1100 1040 V1020 H1375 V985" class="lineAmber"/>
+<path d="M1100 1126 V1132 H1210" class="line"/>
+<path d="M1143 1083 H1460 V1097" class="lineGreen"/>
+<path d="M1100 1040 V950 H320 V1008" class="line dash"/>
+<path d="M1460 1167 V1190 H800 V1220" class="lineGreen"/>
+<path d="M1100 1040 L1143 1083 L1100 1126 L1057 1083 Z" class="cardAmber"/>
+<text x="1100" y="1089" class="small" text-anchor="middle">Choice</text>
+<rect x="1210" y="985" width="330" height="72" rx="14" class="card"/><text x="1375" y="1029" class="title" text-anchor="middle">EDIT → PlanPatch ↺</text>
+<rect x="1210" y="1097" width="150" height="70" rx="14" class="cardRed"/><text x="1285" y="1140" class="body" text-anchor="middle">REJECT → END</text>
+<rect x="1380" y="1097" width="160" height="70" rx="14" class="cardGreen"/><text x="1460" y="1140" class="body" text-anchor="middle">APPROVE</text>
+
+<!-- write commit -->
+<text x="55" y="1210" class="section">04  GUARDED COMMIT &amp; VERIFICATION</text>
+<rect x="70" y="1230" width="340" height="135" rx="17" class="card"/>
+<text x="240" y="1268" class="title" text-anchor="middle">Dry-run &amp; final guards</text><text x="98" y="1301" class="body muted">Pause / permissions / capacity</text><text x="98" y="1332" class="body muted">Check preconditions; fail closed</text>
+<path d="M413 1297 H463" class="lineGreen"/>
+<rect x="475" y="1230" width="370" height="135" rx="17" class="cardGreen"/>
+<text x="660" y="1268" class="title" text-anchor="middle">Idempotent MCP effects</text><text x="503" y="1301" class="body muted">Order · stock · calendar · invoice</text><text x="503" y="1332" class="body muted">Customer / owner messages</text>
+<path d="M848 1297 H898" class="lineGreen"/>
+<rect x="910" y="1230" width="330" height="135" rx="17" class="cardBlue"/>
+<text x="1075" y="1268" class="title" text-anchor="middle">Read-back verification</text><text x="937" y="1301" class="body muted">Verify effects + numeric facts</text><text x="937" y="1332" class="body muted">Audit hash chain / compensate</text>
+<path d="M1243 1297 H1293" class="lineGreen"/>
+<rect x="1305" y="1230" width="250" height="135" rx="17" class="card"/>
+<text x="1430" y="1268" class="title" text-anchor="middle">Complete</text><text x="1330" y="1301" class="body muted">Final customer reply</text><text x="1330" y="1332" class="body muted">Trace + receipt available</text>
+
+<!-- support rail -->
+<rect x="50" y="1400" width="1500" height="195" rx="18" fill="url(#hero)" stroke="#314663" stroke-width="2"/>
+<text x="800" y="1435" class="section" text-anchor="middle">CROSS-CUTTING INFRASTRUCTURE · TRUST BOUNDARIES · OBSERVABILITY</text>
+<text x="90" y="1480" class="body" font-weight="700">Trusted data</text><text x="90" y="1508" class="small muted">Menu · recipes/BOM · delivery zones · SQLite WAL</text><text x="90" y="1535" class="small muted">LangGraph checkpoints · fact_ledger · effects · audit</text>
+<line x1="540" y1="1460" x2="540" y2="1565" stroke="#344a66" stroke-width="2"/>
+<text x="580" y="1480" class="body" font-weight="700">Adapters / providers (configurable)</text><text x="580" y="1508" class="small muted">FastMCP: Sheets / Calendar / Invoice / Telegram / WhatsApp</text><text x="580" y="1535" class="small muted">STT + LLM providers → local / deterministic fallback</text>
+<line x1="1115" y1="1460" x2="1115" y2="1565" stroke="#344a66" stroke-width="2"/>
+<text x="1150" y="1480" class="body" font-weight="700">Controls &amp; telemetry</text><text x="1150" y="1508" class="small muted">PlanValidator · GuardChain · pause gate</text><text x="1150" y="1535" class="small muted">Trace / cost / health · replay-safe audit</text>
+<text x="800" y="1620" class="small muted" text-anchor="middle">LLMs propose; deterministic Python validates and computes; owner approval gates business-state writes.</text>
+</svg>
