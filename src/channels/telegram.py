@@ -339,6 +339,11 @@ class TelegramAdapter:
         )
         res = await handle_inbound(inbound, self.engine, registry=registry)
         reply_text = str(res.get("customer_reply") or "").strip()
+        # Show the customer what the agent heard so a mis-transcription is caught before the order.
+        stt = res.get("stt_result") or {}
+        heard = str(stt.get("transcript") or "").strip() if isinstance(stt, dict) else ""
+        if heard and reply_text:
+            await self.send_text(chat_id, f"🎙 سمعتك: «{heard[:300]}»", thread_id=thread_id)
         if reply_text:
             await self.send_text(chat_id, reply_text, thread_id=thread_id)
         return res

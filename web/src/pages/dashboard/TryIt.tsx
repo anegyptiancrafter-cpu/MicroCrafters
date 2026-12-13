@@ -7,19 +7,40 @@ import { useLocale } from '../../lib/i18n';
 
 type Msg = { id: number; from: 'me' | 'bot'; text: string; voice?: boolean; card?: boolean };
 
+// Keep the demo conversation when the owner navigates to another dashboard page and back.
+const STORE = 'wasla.try.v1';
+function loadStore(): { msgs: Msg[]; thread?: string } {
+  try {
+    const raw = sessionStorage.getItem(STORE);
+    if (raw) {
+      const d = JSON.parse(raw);
+      if (Array.isArray(d.msgs)) return { msgs: d.msgs, thread: typeof d.thread === 'string' ? d.thread : undefined };
+    }
+  } catch { /* storage unavailable or corrupt */ }
+  return { msgs: [] };
+}
+function saveStore(msgs: Msg[], thread?: string) {
+  try {
+    if (msgs.length === 0 && !thread) sessionStorage.removeItem(STORE);
+    else sessionStorage.setItem(STORE, JSON.stringify({ msgs, thread }));
+  } catch { /* ignore */ }
+}
+
 export default function TryIt() {
   const { t } = useLocale();
-  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const initial = useRef(loadStore());
+  const [msgs, setMsgs] = useState<Msg[]>(initial.current.msgs);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [rec, setRec] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const thread = useRef<string | undefined>(undefined);
+  const thread = useRef<string | undefined>(initial.current.thread);
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const end = useRef<HTMLDivElement>(null);
-  const seq = useRef(0);
+  const seq = useRef(initial.current.msgs.reduce((n, m) => Math.max(n, m.id), 0));
 
+  useEffect(() => { saveStore(msgs, thread.current); }, [msgs]);
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [msgs, busy]);
 
   const push = (m: Omit<Msg, 'id'>) => setMsgs((x) => [...x, { ...m, id: ++seq.current }]);
