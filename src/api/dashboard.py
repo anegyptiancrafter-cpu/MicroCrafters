@@ -436,6 +436,22 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         out.sort(key=lambda o: o["created_at"], reverse=True)
         return out
 
+    @router.post("/api/dashboard/orders/{order_id}/complete")
+    async def complete_order(order_id: str, request: Request, _u: User) -> dict[str, Any]:
+        """Owner marks a confirmed order as finished (delivered / picked up)."""
+        backend = _engine(request).nodes.gateway._sheets_backend
+        try:
+            row = await asyncio.to_thread(
+                backend.set_order_status, order_id, "completed", only_from="confirmed"
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409, detail=f"order_not_confirmed:{exc}"
+            ) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail="order_not_found")
+        return adapt_order(row)
+
     @router.get("/api/dashboard/oven")
     async def oven(request: Request, _u: User) -> list[dict[str, Any]]:
         rows = await _engine(request).nodes.gateway.list_oven_bookings()

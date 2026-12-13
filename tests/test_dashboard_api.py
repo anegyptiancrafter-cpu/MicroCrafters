@@ -118,6 +118,16 @@ def test_order_through_dashboard_chat_then_approve(tmp_path: Path) -> None:
         assert client.get("/api/dashboard/oven", headers=headers).json()[0]["order_id"] == card["approval_id"]
         assert client.get("/api/dashboard/summary", headers=headers).json()["pending_approvals"] == 0
 
+        # owner marks the finished order as completed; date is untouched, repeat is 409
+        oid = card["approval_id"]
+        done = client.post(f"/api/dashboard/orders/{oid}/complete", headers=headers)
+        assert done.status_code == 200, done.text
+        assert done.json()["status"] == "completed"
+        assert done.json()["created_at"] == mine["created_at"]
+        assert client.post(f"/api/dashboard/orders/{oid}/complete", headers=headers).status_code == 409
+        assert client.post("/api/dashboard/orders/NOPE/complete", headers=headers).status_code == 404
+        assert client.post(f"/api/dashboard/orders/{oid}/complete").status_code == 401
+
 
 def test_cron_requires_secret(tmp_path: Path) -> None:
     with TestClient(create_app(_settings(tmp_path))) as client:
@@ -196,3 +206,4 @@ def test_owner_assistant_answers_from_shop_data(tmp_path: Path) -> None:
         h2 = _auth(c2)
         bad = c2.post("/api/dashboard/assistant", json={"text": "hi"}, headers=h2)
         assert bad.status_code == 502 and bad.json()["detail"].startswith("llm_unavailable")
+

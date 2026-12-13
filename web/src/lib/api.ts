@@ -107,6 +107,8 @@ export const api = {
       method: 'POST', body: JSON.stringify({ action, reason }),
     }),
   orders: () => request<Order[]>('/api/dashboard/orders'),
+  completeOrder: (id: string) =>
+    request<Order>(`/api/dashboard/orders/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
   oven: () => request<OvenBooking[]>('/api/dashboard/oven'),
   chat: (text: string, threadId?: string) =>
     request<TurnResult>('/api/dashboard/chat', { method: 'POST', body: JSON.stringify({ text, thread_id: threadId }) }),

@@ -9,13 +9,39 @@
       "excludeFiles": "{web,tests,docs,evals,scripts,node_modules,.venv,.deepeval}/**"
     }
   },
-  "crons": [{ "path": "/api/cron/tick", "schedule": "30 5 * * *" }],
+  "crons": [
+    {
+      "path": "/api/cron/tick",
+      "schedule": "30 5 * * *"
+    }
+  ],
   "rewrites": [
-    { "source": "/api/:path*", "destination": "/api/index" },
-    { "source": "/health", "destination": "/api/index" },
-    { "source": "/webhook/:path*", "destination": "/api/index" },
-    { "source": "/console", "destination": "/api/index" },
-    { "source": "/static/:path*", "destination": "/api/index" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/health",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/webhook/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/console",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/static/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ],
+  "regions": [
+    "lhr1"
   ]
 }

@@ -1,15 +1,23 @@
-import { ChevronDown, Download, Receipt } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Download, Receipt } from 'lucide-react';
 import { useState } from 'react';
-import { Badge, Card, EmptyState, Spinner } from '../../components/ui/ui';
+import { Badge, Button, Card, EmptyState, Spinner } from '../../components/ui/ui';
 import { api, type Order } from '../../lib/api';
 import { dateTime, money, num } from '../../lib/format';
 import { useLocale } from '../../lib/i18n';
 import { usePoll } from '../../lib/usePoll';
 
-function Row({ o }: { o: Order }) {
+function Row({ o, onChanged }: { o: Order; onChanged: () => void }) {
   const { t, locale } = useLocale();
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(false);
   const tone = o.status === 'confirmed' ? 'ok' : o.status === 'rejected' ? 'bad' : 'neutral';
+  const label = o.status === 'confirmed' ? t('orders.confirmed') : o.status === 'completed' ? t('orders.completed') : o.status;
+  const complete = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setBusy(true); setErr(false);
+    try { await api.completeOrder(o.order_id); onChanged(); } catch { setErr(true); } finally { setBusy(false); }
+  };
   return (
     <>
       <tr className="cursor-pointer border-t border-line hover:bg-cream/60" onClick={() => setOpen((v) => !v)}>
@@ -17,7 +25,17 @@ function Row({ o }: { o: Order }) {
         <td className="px-3 py-3.5 font-medium text-ink">{o.customer_name || '-'}</td>
         <td className="hidden px-3 py-3.5 text-body md:table-cell">{o.delivery_mode === 'pickup' ? t('appr.pickup') : o.delivery_zone || t('appr.delivery')}</td>
         <td className="hidden px-3 py-3.5 text-muted sm:table-cell">{dateTime(o.created_at, locale)}</td>
-        <td className="px-3 py-3.5"><Badge tone={tone}>{o.status === 'confirmed' ? t('orders.confirmed') : o.status}</Badge></td>
+        <td className="px-3 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={tone}>{label}</Badge>
+            {o.status === 'confirmed' && (
+              <Button size="sm" variant="secondary" disabled={busy} onClick={complete}>
+                <CheckCircle2 size={15} aria-hidden />{t('orders.complete')}
+              </Button>
+            )}
+          </div>
+          {err && <p role="alert" className="mt-1 text-xs text-bad">{t('orders.complete.fail')}</p>}
+        </td>
         <td className="px-3 py-3.5 font-semibold text-ink tabular">{money(o.pricing.total_jod, locale)}</td>
         <td className="px-3 py-3.5">
           <button className="grid size-8 place-items-center rounded-lg text-muted hover:bg-cream-2" aria-expanded={open} aria-label={t('orders.details')}><ChevronDown size={18} className={`transition-transform ${open ? 'rotate-180' : ''}`} /></button>
@@ -46,7 +64,7 @@ function Row({ o }: { o: Order }) {
 
 export default function Orders() {
   const { t } = useLocale();
-  const { data, loading } = usePoll(api.orders, 15000);
+  const { data, loading, reload } = usePoll(api.orders, 15000);
   if (loading && !data) return <div className="grid place-items-center py-24"><Spinner className="size-8" /></div>;
   const rows = data ?? [];
   return (
@@ -67,7 +85,7 @@ export default function Orders() {
                 <th className="w-12" />
               </tr>
             </thead>
-            <tbody>{rows.map((o) => <Row key={o.order_id} o={o} />)}</tbody>
+            <tbody>{rows.map((o) => <Row key={o.order_id} o={o} onChanged={() => void reload()} />)}</tbody>
           </table>
         </div>
       )}

@@ -350,6 +350,31 @@ class SheetsBackend:
                 ).fetchall()
         return [self._row_to_order_dict(r) for r in rows]
 
+    def set_order_status(
+        self, order_id: str, new_status: str, *, only_from: str | None = None
+    ) -> dict[str, Any] | None:
+        """Change an order's status without touching its date.
+
+        Returns the updated order, ``None`` if it does not exist, and raises
+        ``ValueError`` when ``only_from`` is given and the order is in another state.
+        """
+        with contextlib.closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                "SELECT * FROM orders_mirror WHERE order_id = ?", (order_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if only_from is not None and row["status"] != only_from:
+                raise ValueError(str(row["status"]))
+            conn.execute(
+                "UPDATE orders_mirror SET status = ? WHERE order_id = ?",
+                (new_status, order_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM orders_mirror WHERE order_id = ?", (order_id,)
+            ).fetchone()
+        return self._row_to_order_dict(row)
+
     @staticmethod
     def _row_to_order_dict(row: sqlite3.Row) -> dict[str, Any]:
         return {
