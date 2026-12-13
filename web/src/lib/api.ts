@@ -88,6 +88,9 @@ export interface TurnResult {
   tool_calls: { name: string }[]; latency_ms: number;
 }
 
+export interface AssistantResult { reply: string; transcript?: string | null; latency_ms: number }
+export type AssistantTurn = { role: 'user' | 'assistant'; text: string };
+
 export const api = {
   signup: (body: { bakery_name: string; owner_name: string; email: string; password: string }) =>
     request<AuthResult>('/api/auth/signup', { method: 'POST', body: JSON.stringify(body) }, false),
@@ -112,6 +115,14 @@ export const api = {
     fd.append('audio_file', blob, 'voice.webm');
     if (threadId) fd.append('thread_id', threadId);
     return request<TurnResult>('/api/dashboard/voice', { method: 'POST', body: fd });
+  },
+  assistant: (text: string, history: AssistantTurn[]) =>
+    request<AssistantResult>('/api/dashboard/assistant', { method: 'POST', body: JSON.stringify({ text, history }) }),
+  assistantVoice: (blob: Blob, history: AssistantTurn[]) => {
+    const fd = new FormData();
+    fd.append('audio_file', blob, 'voice.webm');
+    fd.append('history', JSON.stringify(history));
+    return request<AssistantResult>('/api/dashboard/assistant/voice', { method: 'POST', body: fd });
   },
   resetThread: (id: string) => request<{ status: string }>(`/api/dashboard/threads/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
 };

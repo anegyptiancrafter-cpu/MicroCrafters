@@ -152,3 +152,47 @@ def test_postgres_tables_have_row_level_security(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert [r["tablename"] for r in rows] == []
+
+
+def test_owner_assistant_answers_from_shop_data(tmp_path: Path) -> None:
+    import httpx
+
+    from src.llm.providers import GroqLLM
+
+    seen: dict[str, str] = {}
+
+    def llm(request: httpx.Request) -> httpx.Response:
+        import json
+
+        body = json.loads(request.content)
+        seen["system"] = body["messages"][0]["content"]
+        seen["user"] = body["messages"][-1]["content"]
+        return httpx.Response(
+            200, json={"model": body["model"], "choices": [{"message": {"content": "عندك صفر موافقات معلقة."}}]}
+        )
+
+    settings = _settings(tmp_path, groq_api_key="k", llm_provider_order="groq")
+    with TestClient(create_app(settings)) as client:
+        headers = _auth(client)
+        assert client.post("/api/dashboard/assistant", json={"text": "x"}).status_code == 401
+
+        engine_resp = client.app.state.engine.nodes.s2_responder
+        engine_resp.groq = GroqLLM(settings, transport=httpx.MockTransport(llm))
+
+        r = client.post(
+            "/api/dashboard/assistant",
+            json={"text": "شو الموافقات المعلقة؟", "history": [{"role": "user", "text": "مرحبا"}]},
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+        assert "موافقات" in r.json()["reply"]
+        assert "<shop_data>" in seen["user"] and "شو الموافقات المعلقة" in seen["user"]
+        assert "مساعد صاحب المخبز" in seen["system"]
+
+    # no provider configured -> clear 502 for the UI
+    sub = tmp_path / "x"
+    sub.mkdir()
+    with TestClient(create_app(_settings(sub))) as c2:
+        h2 = _auth(c2)
+        bad = c2.post("/api/dashboard/assistant", json={"text": "hi"}, headers=h2)
+        assert bad.status_code == 502 and bad.json()["detail"].startswith("llm_unavailable")

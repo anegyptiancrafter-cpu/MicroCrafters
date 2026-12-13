@@ -1,32 +1,31 @@
 import { Mic, RotateCcw, Send, Square } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
 import { Button, Spinner } from '../../components/ui/ui';
-import { api, ApiError } from '../../lib/api';
+import { api, ApiError, type AssistantTurn } from '../../lib/api';
 import { useLocale } from '../../lib/i18n';
 
-type Msg = { id: number; from: 'me' | 'bot'; text: string; voice?: boolean; card?: boolean };
+type Msg = { id: number; from: 'me' | 'bot'; text: string; voice?: boolean };
 
 // Keep the demo conversation when the owner navigates to another dashboard page and back.
-const STORE = 'wasla.try.v1';
-function loadStore(): { msgs: Msg[]; thread?: string } {
+const STORE = 'wasla.assistant.v1';
+function loadStore(): { msgs: Msg[] } {
   try {
     const raw = sessionStorage.getItem(STORE);
     if (raw) {
       const d = JSON.parse(raw);
-      if (Array.isArray(d.msgs)) return { msgs: d.msgs, thread: typeof d.thread === 'string' ? d.thread : undefined };
+      if (Array.isArray(d.msgs)) return { msgs: d.msgs };
     }
   } catch { /* storage unavailable or corrupt */ }
   return { msgs: [] };
 }
-function saveStore(msgs: Msg[], thread?: string) {
+function saveStore(msgs: Msg[]) {
   try {
-    if (msgs.length === 0 && !thread) sessionStorage.removeItem(STORE);
-    else sessionStorage.setItem(STORE, JSON.stringify({ msgs, thread }));
+    if (msgs.length === 0) sessionStorage.removeItem(STORE);
+    else sessionStorage.setItem(STORE, JSON.stringify({ msgs }));
   } catch { /* ignore */ }
 }
 
-export default function TryIt() {
+export default function Assistant() {
   const { t } = useLocale();
   const initial = useRef(loadStore());
   const [msgs, setMsgs] = useState<Msg[]>(initial.current.msgs);
@@ -34,27 +33,30 @@ export default function TryIt() {
   const [busy, setBusy] = useState(false);
   const [rec, setRec] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const thread = useRef<string | undefined>(initial.current.thread);
+  const msgsRef = useRef<Msg[]>(initial.current.msgs);
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const end = useRef<HTMLDivElement>(null);
   const seq = useRef(initial.current.msgs.reduce((n, m) => Math.max(n, m.id), 0));
 
-  useEffect(() => { saveStore(msgs, thread.current); }, [msgs]);
+  useEffect(() => { msgsRef.current = msgs; saveStore(msgs); }, [msgs]);
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [msgs, busy]);
 
   const push = (m: Omit<Msg, 'id'>) => setMsgs((x) => [...x, { ...m, id: ++seq.current }]);
 
-  async function run(call: () => ReturnType<typeof api.chat>, echo?: string) {
+  const history = (): AssistantTurn[] =>
+    msgsRef.current.slice(-12).map((m) => ({ role: m.from === 'me' ? 'user' : 'assistant', text: m.text }));
+
+  async function run(call: () => ReturnType<typeof api.assistant>, echoed: boolean) {
     setBusy(true);
     setError(null);
     try {
       const r = await call();
-      thread.current = r.thread_id;
-      if (echo === undefined && r.transcript) push({ from: 'me', text: r.transcript, voice: true });
-      push({ from: 'bot', text: r.reply, card: !!r.approval_card });
+      if (!echoed && r.transcript) push({ from: 'me', text: r.transcript, voice: true });
+      push({ from: 'bot', text: r.reply });
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 502 ? `${t('try.err502')}\n${e.code.slice(0, 240)}` : t('err.generic'));
+      if (e instanceof ApiError && e.status === 422) setError(t('try.unclear'));
+      else setError(e instanceof ApiError && e.status === 502 ? `${t('try.err502')}\n${e.code.slice(0, 240)}` : t('err.generic'));
     } finally {
       setBusy(false);
     }
@@ -65,8 +67,9 @@ export default function TryIt() {
     const v = text.trim();
     if (!v || busy) return;
     setText('');
+    const past = history();
     push({ from: 'me', text: v });
-    await run(() => api.chat(v, thread.current), v);
+    await run(() => api.assistant(v, past), true);
   }
 
   async function toggleMic() {
@@ -80,7 +83,7 @@ export default function TryIt() {
         stream.getTracks().forEach((tr) => tr.stop());
         setRec(false);
         const blob = new Blob(chunks.current, { type: mr.mimeType || 'audio/webm' });
-        if (blob.size > 800) void run(() => api.voice(blob, thread.current));
+        if (blob.size > 800) void run(() => api.assistantVoice(blob, history()), false);
       };
       recorder.current = mr;
       mr.start();
@@ -90,14 +93,12 @@ export default function TryIt() {
     }
   }
 
-  async function reset() {
-    if (thread.current) { try { await api.resetThread(thread.current); } catch { /* thread may not exist yet */ } }
-    thread.current = undefined;
+  function reset() {
     setMsgs([]);
     setError(null);
   }
 
-  const samples = [t('try.s1'), t('try.s2'), t('try.s3')];
+  const samples = [t('try.s1'), t('try.s2'), t('try.s3'), t('try.s4')];
 
   return (
     <div className="mx-auto flex h-[calc(100vh-176px)] min-h-[480px] max-w-3xl flex-col overflow-hidden rounded-[var(--radius-card)] border border-line bg-white shadow-card">
@@ -122,8 +123,7 @@ export default function TryIt() {
             <div className={`max-w-[82%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 leading-7 shadow-sm ${m.from === 'me' ? 'rounded-ss-sm bg-[#dcf3c6] text-ink' : 'rounded-se-sm bg-white text-ink'}`}>
               {m.voice && <Mic size={14} className="me-1.5 inline text-ok" aria-hidden />}
               {m.text}
-              {m.card && <Link to="/dashboard/approvals" className="mt-2 block text-sm font-semibold text-brand-600 hover:underline">{t('try.card')}</Link>}
-            </div>
+                          </div>
           </div>
         ))}
         {busy && <div className="flex justify-end"><div className="rounded-2xl bg-white px-4 py-3 shadow-sm"><Spinner /></div></div>}

@@ -32,7 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     tokenStore.set(r.token);
     setUser(r.user);
   }, []);
-  const logout = useCallback(() => { tokenStore.clear(); try { sessionStorage.removeItem('wasla.try.v1'); } catch { /* ignore */ } setUser(null); }, []);
+  const logout = useCallback(() => { tokenStore.clear(); try { sessionStorage.removeItem('wasla.assistant.v1'); } catch { /* ignore */ } setUser(null); }, []);
 
   const value = useMemo(() => ({ user, loading, login, signup, logout }), [user, loading, login, signup, logout]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
