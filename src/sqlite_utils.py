@@ -57,6 +57,13 @@ def connect_sqlite(
     store = get_pg_store()
     if store is not None:
         return store.connect()  # type: ignore[no-any-return]
+    from src.tenancy import current_tenant
+
+    tenant = current_tenant()
+    if tenant:
+        base = Path(db_path)
+        db_path = base.with_name(f"{base.stem}.{tenant}{base.suffix}")
+        db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=timeout)
     if row_factory is not None:
         conn.row_factory = row_factory

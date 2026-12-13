@@ -174,13 +174,25 @@ class PgCursor:
 class PgConnection:
     """sqlite3-like facade over one pooled psycopg connection."""
 
-    def __init__(self, store: PgStore) -> None:
+    def __init__(self, store: PgStore, schema: str | None = None) -> None:
         self._store = store
+        self._schema = schema
+        self._path_set = False
         self._conn = store.pool().getconn()
+
+    def _prep(self) -> None:
+        """Pin this transaction to the tenant's schema (works through pgbouncer)."""
+        if self._schema and not self._path_set:
+            self._conn.execute(f'SET LOCAL search_path TO "{self._schema}"')
+            self._path_set = True
+
+    def _ck(self, key: str) -> str:
+        return f"{self._schema or ''}:{key}"
 
     # -- metadata helpers (cached per store)
     def _pk_columns(self, table: str) -> list[str]:
-        cached = self._store.pk_cache.get(table)
+        self._prep()
+        cached = self._store.pk_cache.get(self._ck(table))
         if cached is None:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -194,11 +206,12 @@ class PgConnection:
                     (table,),
                 )
                 cached = [r[0] for r in cur.fetchall()]
-            self._store.pk_cache[table] = cached
+            self._store.pk_cache[self._ck(table)] = cached
         return cached
 
     def _identity_column(self, table: str) -> str | None:
-        key = f"identity:{table}"
+        self._prep()
+        key = self._ck(f"identity:{table}")
         if key not in self._store.pk_cache:
             col: str | None = None
             with self._conn.cursor() as cur:
@@ -218,6 +231,7 @@ class PgConnection:
         return cached[0] if cached else None
 
     def _table_columns(self, table: str) -> list[str]:
+        self._prep()
         with self._conn.cursor() as cur:
             cur.execute(
                 "SELECT column_name FROM information_schema.columns "
@@ -275,6 +289,7 @@ class PgConnection:
         return self._run(_base_translate(_qualify_upsert(text)), params, returning=returning)
 
     def _run(self, sql: str, params: tuple[Any, ...], *, returning: str | None = None) -> PgCursor:
+        self._prep()
         cur = self._conn.cursor()
         cur.execute(sql, params)
         if returning:
@@ -306,9 +321,11 @@ class PgConnection:
 
     def commit(self) -> None:
         self._conn.commit()
+        self._path_set = False
 
     def rollback(self) -> None:
         self._conn.rollback()
+        self._path_set = False
 
     def __enter__(self) -> PgConnection:
         return self
@@ -318,6 +335,7 @@ class PgConnection:
             self._conn.commit()
         else:
             self._conn.rollback()
+        self._path_set = False
 
     def close(self) -> None:
         if self._conn is not None:
@@ -361,7 +379,9 @@ class PgStore:
         return self._pool
 
     def connect(self) -> PgConnection:
-        return PgConnection(self)
+        from src.tenancy import current_tenant
+
+        return PgConnection(self, current_tenant())
 
     def close(self) -> None:
         if self._pool is not None:

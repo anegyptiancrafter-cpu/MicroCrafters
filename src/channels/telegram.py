@@ -31,6 +31,14 @@ from src.mcp_servers.telegram_server import (
     TelegramConflictError,
 )
 from src.observability.tracing import redact_secrets
+from src.tenancy import (
+    bakery_name_for_tenant,
+    bind_route,
+    ensure_tenant,
+    lookup_route,
+    tenant_scope,
+    valid_tenant,
+)
 
 if TYPE_CHECKING:
     from src.graph.workflow import MicroCraftWorkflowEngine
@@ -91,6 +99,30 @@ class TelegramAdapter:
         )
 
     async def process_update(
+        self, update: dict[str, Any], *, registry: Any = None
+    ) -> dict[str, Any]:
+        """Route the update to its bakery's data space, then handle it."""
+        chat_id = self._extract_chat_id(update)
+        tenant: str | None = None
+        if chat_id:
+            db_path = self.engine.settings.sqlite_db_file
+            text = str(((update.get("message") or {}).get("text")) or "")
+            parts = text.split(maxsplit=1)
+            payload = parts[1].strip() if len(parts) > 1 and parts[0].split("@")[0] == "/start" else ""
+            tenant = await asyncio.to_thread(self._resolve_tenant, db_path, chat_id, payload)
+            if tenant:
+                await asyncio.to_thread(ensure_tenant, self.engine, tenant)
+        with tenant_scope(tenant):
+            return await self._process_update_routed(update, registry=registry)
+
+    @staticmethod
+    def _resolve_tenant(db_path: Any, chat_id: str, payload: str) -> str | None:
+        if valid_tenant(payload) and bakery_name_for_tenant(db_path, payload):
+            bind_route(db_path, "telegram", chat_id, payload)
+            return payload
+        return lookup_route(db_path, "telegram", chat_id)
+
+    async def _process_update_routed(
         self, update: dict[str, Any], *, registry: Any = None
     ) -> dict[str, Any]:
         """Handle a single Telegram Update with dedup, per-chat lock, and exception safety."""

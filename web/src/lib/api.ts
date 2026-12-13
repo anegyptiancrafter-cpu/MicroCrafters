@@ -107,6 +107,7 @@ export const api = {
       method: 'POST', body: JSON.stringify({ action, reason }),
     }),
   orders: () => request<Order[]>('/api/dashboard/orders'),
+  telegramLink: () => request<{ code: string; bot_username: string | null; url: string | null }>('/api/dashboard/telegram-link'),
   completeOrder: (id: string) =>
     request<Order>(`/api/dashboard/orders/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
   oven: () => request<OvenBooking[]>('/api/dashboard/oven'),

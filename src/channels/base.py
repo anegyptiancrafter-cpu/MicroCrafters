@@ -357,8 +357,14 @@ async def _handle_inbound(
         arg = parts[1].strip() if len(parts) > 1 else ""
 
         if cmd == "/start":
+            from src.tenancy import bakery_name_for_tenant, current_tenant
+
+            _t = current_tenant()
+            shop = (
+                bakery_name_for_tenant(settings.sqlite_db_file, _t) if _t else None
+            ) or settings.bakery_name_ar
             reply = (
-                f"أهلاً وسهلاً في {settings.bakery_name_ar}.\n\n"
+                f"أهلاً وسهلاً في {shop}.\n\n"
                 "ابعتلي طلبك أو استفسارك كتابة أو بصوت، وأنا بجهزه لك.\n"
                 "مثال: «بدي صينية كنافة لبكرا العصر توصيل عبدون» أو «قديش كيلو المعمول؟».\n\n"
                 "ملاحظة: هاي نسخة تجريبية ببيانات صناعية، فما تبعت معلومات شخصية حقيقية."

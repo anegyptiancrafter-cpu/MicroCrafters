@@ -141,7 +141,10 @@ class SheetsBackend:
                         )
                 # Seed a synthetic prior order for repeat-last-order scenarios (0790000001..0790000002)
                 order_count = int(conn.execute("SELECT COUNT(*) FROM orders_mirror").fetchone()[0])
-                if order_count == 0:
+                # New bakery accounts start clean: demo history only seeds the shared space.
+                from src.tenancy import current_tenant
+
+                if order_count == 0 and not current_tenant():
                     demo_lines = [
                         {
                             "item_id": "MAMOOL-WALNUT-KG",

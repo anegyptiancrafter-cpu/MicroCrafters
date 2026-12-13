@@ -41,12 +41,15 @@ def _store_pdf(settings: Settings, order_id: str, pdf: bytes) -> None:
     from datetime import UTC, datetime
 
     with closing(connect_sqlite(settings.sqlite_db_file)) as conn:
-        if str(settings.sqlite_db_file) not in _INVOICE_TABLE_READY or settings.database_url:
+        from src.tenancy import current_tenant
+
+        ready_key = f"{settings.sqlite_db_file}|{current_tenant()}"
+        if ready_key not in _INVOICE_TABLE_READY or settings.database_url:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS invoice_pdfs ("
                 "order_id TEXT PRIMARY KEY, pdf BLOB NOT NULL, created_at TEXT NOT NULL)"
             )
-            _INVOICE_TABLE_READY.add(str(settings.sqlite_db_file))
+            _INVOICE_TABLE_READY.add(ready_key)
             if settings.database_url:
                 conn.execute("ALTER TABLE invoice_pdfs ENABLE ROW LEVEL SECURITY")
         conn.execute(

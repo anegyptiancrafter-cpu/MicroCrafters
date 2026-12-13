@@ -1,4 +1,5 @@
-import { ClipboardCheck, PackageX, Receipt, Wallet } from 'lucide-react';
+import { useState } from 'react';
+import { ClipboardCheck, Copy, PackageX, Receipt, Send, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { ApprovalItem, BarChart, StatCard } from '../../components/dashboard/shared';
 import { Badge, Card, CardHeader, EmptyState, Spinner } from '../../components/ui/ui';
@@ -7,6 +8,38 @@ import { dateTime, money, num, shortDay } from '../../lib/format';
 import { useLocale } from '../../lib/i18n';
 import { usePoll } from '../../lib/usePoll';
 import { useAuth } from '../../lib/auth';
+
+function TelegramLinkCard() {
+  const { t } = useLocale();
+  const link = usePoll(api.telegramLink, 600000);
+  const [copied, setCopied] = useState(false);
+  const url = link.data?.url ?? null;
+  const copy = async () => {
+    if (!url) return;
+    try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* clipboard unavailable */ }
+  };
+  return (
+    <Card>
+      <CardHeader title={t('tg.title')} />
+      <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm text-body">{t('tg.hint')}</p>
+          <p dir="ltr" className="mt-2 truncate rounded-lg bg-cream px-3 py-2 text-sm text-ink">{url ?? t('tg.none')}</p>
+        </div>
+        {url && (
+          <div className="flex gap-2">
+            <button type="button" onClick={copy} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink hover:bg-cream">
+              <Copy size={15} />{copied ? t('tg.copied') : t('tg.copy')}
+            </button>
+            <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-2 text-sm font-medium text-white hover:bg-brand-700">
+              <Send size={15} />{t('tg.open')}
+            </a>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
 
 export default function Overview() {
   const { t, locale } = useLocale();
@@ -30,6 +63,8 @@ export default function Overview() {
         <h2 className="text-2xl font-bold text-ink">{t('ov.hello')} {user?.owner_name}</h2>
         <p className="mt-1 text-body">{pending.length > 0 ? `${t('ov.pending1')} ${num(pending.length, locale)} ${t('ov.pending2')}` : t('ov.clear')}</p>
       </div>
+
+      <TelegramLinkCard />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard tone={pending.length ? 'brand' : 'neutral'} icon={<ClipboardCheck size={18} />} label={t('kpi.pending')} value={num(pending.length, locale)} hint={t('kpi.pending.h')} />

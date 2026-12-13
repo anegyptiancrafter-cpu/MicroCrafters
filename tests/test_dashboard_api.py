@@ -32,8 +32,8 @@ def _settings(tmp_path: Path, **extra: object) -> Settings:
     )
 
 
-def _auth(client: TestClient) -> dict[str, str]:
-    r = client.post("/api/auth/signup", json=SIGNUP)
+def _auth(client: TestClient, email: str | None = None) -> dict[str, str]:
+    r = client.post("/api/auth/signup", json={**SIGNUP, **({"email": email} if email else {})})
     assert r.status_code == 201, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
@@ -203,7 +203,7 @@ def test_owner_assistant_answers_from_shop_data(tmp_path: Path) -> None:
     sub = tmp_path / "x"
     sub.mkdir()
     with TestClient(create_app(_settings(sub))) as c2:
-        h2 = _auth(c2)
+        h2 = _auth(c2, "second@example.com")
         bad = c2.post("/api/dashboard/assistant", json={"text": "hi"}, headers=h2)
         assert bad.status_code == 502 and bad.json()["detail"].startswith("llm_unavailable")
 

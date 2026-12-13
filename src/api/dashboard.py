@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from contracts.schemas import InboundMessage, OwnerDecision
 from src.channels.base import handle_inbound, resume_hitl_decision
 from src.sqlite_utils import connect_sqlite
+from src.tenancy import ensure_tenant, set_tenant, tenant_for_user, tenant_scope
 
 try:  # psycopg only exists when Postgres support is installed
     import psycopg
@@ -98,7 +99,8 @@ class AuthService:
         self._secret = self._load_secret()
 
     def _connect(self) -> Any:
-        return connect_sqlite(self.db_path)
+        with tenant_scope(None):  # accounts always live in the shared space
+            return connect_sqlite(self.db_path)
 
     def _init_schema(self) -> None:
         with contextlib.closing(self._connect()) as conn:
@@ -371,14 +373,18 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             request.app.state.dashboard_auth = svc
         return svc
 
-    def current_user(
+    async def current_user(
         request: Request, authorization: Annotated[str | None, Header()] = None
     ) -> dict[str, Any]:
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(status_code=401, detail="missing_token")
-        user = _auth(request).verify_token(authorization[7:].strip())
+        user = await asyncio.to_thread(_auth(request).verify_token, authorization[7:].strip())
         if user is None:
             raise HTTPException(status_code=401, detail="invalid_token")
+        # Every dashboard request runs inside the caller's own bakery data space.
+        tenant = tenant_for_user(user["user_id"])
+        await asyncio.to_thread(ensure_tenant, request.app.state.engine, tenant)
+        set_tenant(tenant)
         return user
 
     User = Annotated[dict[str, Any], Depends(current_user)]  # noqa: N806
@@ -397,6 +403,29 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
     @router.get("/api/auth/me")
     async def me(user: User) -> dict[str, Any]:
         return user
+
+    bot_username_cache: dict[str, str] = {}
+
+    @router.get("/api/dashboard/telegram-link")
+    async def telegram_link(request: Request, user: User) -> dict[str, Any]:
+        """Bakery-specific Telegram deep link: customers opening it are routed to this bakery."""
+        from src.mcp_servers import telegram_server
+
+        tenant = tenant_for_user(user["user_id"])
+        username = bot_username_cache.get("name", "")
+        if not username:
+            try:
+                me_info = await telegram_server._backend().get_me()
+                username = str((me_info or {}).get("username") or "")
+            except Exception:  # noqa: BLE001
+                username = ""
+            if username:
+                bot_username_cache["name"] = username
+        return {
+            "code": tenant,
+            "bot_username": username or None,
+            "url": f"https://t.me/{username}?start={tenant}" if username else None,
+        }
 
     @router.get("/api/dashboard/menu")
     async def menu(request: Request) -> list[dict[str, Any]]:
