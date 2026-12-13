@@ -140,3 +140,9 @@ def test_primary_provider_gemini_and_list_style_env_names(tmp_path: Path) -> Non
     assert r.gemini_compat.model_chain == ["gemini-3.5-flash-lite", "gemini-3-flash-preview"]
     assert r.groq.model_chain[0] == "qwen/qwen3.8-27b" and len(r.groq.model_chain) == 3
     assert r.gemini_compat._extra_payload_fields("x") == {"reasoning_effort": "low"}
+
+
+def test_serverless_keeps_local_paths_under_tmp(tmp_path: Path) -> None:
+    s = _settings(tmp_path, serverless=True, database_url="postgresql://x", sqlite_db_path="data/runtime/m.db")
+    assert str(s.sqlite_db_file).startswith("/tmp/wasla/")
+    assert str(s.checkpoint_db_file).startswith("/tmp/wasla/")

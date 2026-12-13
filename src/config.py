@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -208,6 +208,14 @@ class Settings(BaseSettings):
         if self.serverless and not Path(self.invoice_output_dir).is_absolute():
             return Path("/tmp/wasla-invoices")  # noqa: S108 - Vercel's only writable path
         return self.resolve_path(self.invoice_output_dir)
+
+    @model_validator(mode="after")
+    def _serverless_writable_paths(self) -> Settings:
+        """Vercel's project directory is read-only: keep every local file path under /tmp."""
+        if self.serverless:
+            self.sqlite_db_path = "/tmp/wasla/microcraft.db"  # noqa: S108
+            self.checkpoint_db_path = "/tmp/wasla/langgraph_checkpoints.db"  # noqa: S108
+        return self
 
     @property
     def llm_provider_names(self) -> list[str]:
