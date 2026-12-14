@@ -24,7 +24,7 @@ from src.engine.menu_matcher import normalize_arabic
 CATEGORY_AR = {
     "celebration_cakes": "كيكات وحلويات فاخرة",
     "arabic_sweets": "الحلويات الشرقية التراثية",
-    "savory_kitchen": "المعجنات والمطبخ الأردني البيتي",
+    "western_pastries": "الحلويات الغربية والمخبوزات الحلوة",
 }
 UNIT_AR = {"cake": "للكيكة", "tray": "للصينية", "box": "للبوكس", "kg": "للكيلو", "piece": "للحبة"}
 UNIT_NOUN_AR = {"cake": "كيكة", "tray": "صينية", "box": "بوكس", "kg": "كيلو", "piece": "حبة"}

@@ -38,9 +38,10 @@ def test_knowledge_file_covers_every_catalog_item() -> None:
         ("وربات بالقشطة", "WARBAT-CREAM-TRAY"),
         ("تشيزكيك", "CHEESE-SAN-SEB"),
         ("كيكة لوتس", "CAKE-LOTUS-15"),
-        ("بدي عزومة منسف", "MANSAF-JAMEED-6"),
-        ("ورق عنب", "DAWALI-POT-KG"),
-        ("رولات مسخن", "MUSAKHAN-ROLLS-24"),
+        ("صينية تيراميسو بالقهوة", "TIRA-TRAY"),
+        ("بوكس براونيز شوكولاتة", "BROWNIE-BOX-12"),
+        ("سينابون رولز", "CINNAMON-BOX-9"),
+        ("كوكيز نوتيلا", "COOKIES-CHOC-12"),
     ],
 )
 def test_item_retrieval(rag: MenuRAG, query: str, expected: str) -> None:

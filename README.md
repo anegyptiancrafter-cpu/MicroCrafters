@@ -88,7 +88,7 @@ Understands Levantine/Jordanian Arabic and English messages, collects missing or
 
 ## 🧁 Curated 3 × 4 Menu
 
-WASLA ships with a clean, curated **3-section × 4-dish (12 items)** bakery & kitchen catalog in [`data/menu_catalog.json`](data/menu_catalog.json), paired 1-to-1 with [`data/recipes_bom.json`](data/recipes_bom.json) and [`data/menu_knowledge.json`](data/menu_knowledge.json). Editing the JSON files on disk refreshes the running matcher, RAG index, and MCP gateway automatically without restarting.
+WASLA ships with a clean, curated **3-section × 4-dish (12 items)** sweet-shop & patisserie catalog in [`data/menu_catalog.json`](data/menu_catalog.json), paired 1-to-1 with [`data/recipes_bom.json`](data/recipes_bom.json) and [`data/menu_knowledge.json`](data/menu_knowledge.json). Editing the JSON files on disk refreshes the running matcher, RAG index, and MCP gateway automatically without restarting.
 
 <details>
 <summary><strong>View all 3 sections &amp; 12 dishes (JOD pricing &amp; prep lead times)</strong></summary>
@@ -97,7 +97,7 @@ WASLA ships with a clean, curated **3-section × 4-dish (12 items)** bakery & ki
 
 | Section | Dish | Price (JOD) | Unit | Lead Time |
 | :--- | :--- | :---: | :---: | :---: |
-| **🎂 Celebration Cakes & Desserts** | Belgian Chocolate Celebration Cake (20 Servings) | `32.00` | cake | 18h |
+| **🎂 Celebration Cakes & Tortes** | Belgian Chocolate Celebration Cake (20 Servings) | `32.00` | cake | 18h |
 | | Red Velvet Cream Cheese Cake (15 Servings) | `28.00` | cake | 18h |
 | | Lotus Biscoff Caramel Cake (15 Servings) | `26.00` | cake | 12h |
 | | San Sebastian Burnt Cheesecake | `22.00` | cake | 8h |
@@ -105,10 +105,10 @@ WASLA ships with a clean, curated **3-section × 4-dish (12 items)** bakery & ki
 | | Artisan Ajwa Date Maamoul | `10.00` | kg | 4h |
 | | Crispy Pistachio Baklava | `18.00` | kg | 5h |
 | | Fresh Clotted Cream Warbat Tray | `14.00` | tray | 4h |
-| **🍽️ Savory Bakery & Jordanian Kitchen** | Assorted Homemade Fatayer Tray (30 pcs) | `12.00` | tray | 4h |
-| | Jordanian Musakhan Rolls Tray (24 pcs) | `19.00` | tray | 5h |
-| | Homemade Stuffed Vine Leaves (Dawali) | `18.00` | tray | 6h |
-| | Traditional Jordanian Mansaf (6 Servings) | `45.00` | tray | 6h |
+| **🥐 Western Desserts & Sweet Treats** | Italian Espresso Tiramisu Tray (12 Servings) | `19.00` | tray | 6h |
+| | Belgian Chocolate & Walnut Brownies Box (12 pcs) | `12.00` | box | 4h |
+| | Cinnamon Rolls Box with Cream Cheese Glaze (9 pcs) | `11.00` | box | 4h |
+| | Nutella-Stuffed Chocolate Cookies Box (12 pcs) | `10.50` | box | 3h |
 
 </details>
 

@@ -21,7 +21,7 @@ def test_pistachio_almond_and_nut_dishes_route_normally_as_orders() -> None:
     router = IntentRouter()
     for text in (
         "بدي كيلو بقلاوة فستق لبكرا العصر",
-        "بدي سدر منسف مع لوز محمص لتوصيل عبدون",
+        "بدي بوكس براونيز بالجوز لتوصيل عبدون",
     ):
         res = router.route(text)
         assert res.intent == "new_order", text

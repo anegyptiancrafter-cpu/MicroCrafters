@@ -53,7 +53,7 @@ def test_curated_menu_has_exact_3_sections_x_4_dishes_and_matching_bom() -> None
         assert item.get("description_en")
         assert "contains_allergens" not in item
 
-    assert set(by_section) == {"celebration_cakes", "arabic_sweets", "savory_kitchen"}
+    assert set(by_section) == {"celebration_cakes", "arabic_sweets", "western_pastries"}
     assert all(len(dishes) == 4 for dishes in by_section.values())
 
     catalog_ids = {item["item_id"] for item in catalog}

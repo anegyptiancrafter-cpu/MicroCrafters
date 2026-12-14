@@ -251,33 +251,30 @@ class System2Responder:
         """Render a clean, professional section-grouped menu deterministically."""
         cat_labels = (
             {
-                "celebration_cakes": "🎂 Celebration Cakes & Desserts",
+                "celebration_cakes": "🎂 Celebration Cakes & Tortes",
                 "arabic_sweets": "🍯 Artisan Arabic Sweets",
-                "savory_kitchen": "🍽️ Savory Bakery & Jordanian Kitchen",
+                "western_pastries": "🥐 Western Desserts & Sweet Treats",
                 "custom_cakes": "🎂 Celebration Cakes",
                 "cakes_desserts": "🍰 Cakes & Desserts",
-                "pastries_baked": "🥐 Pastries & Baked Goods",
-                "savory_bakery": "🥟 Savory Bakery",
+                "pastries_baked": "🥐 Sweet Pastries & Treats",
             }
             if lang == "en"
             else {
                 "celebration_cakes": "🎂 كيكات وحلويات فاخرة",
                 "arabic_sweets": "🍯 الحلويات الشرقية التراثية",
-                "savory_kitchen": "🍽️ المعجنات والمطبخ الأردني البيتي",
+                "western_pastries": "🥐 الحلويات الغربية والمخبوزات الحلوة",
                 "custom_cakes": "🎂 كيكات المناسبات",
                 "cakes_desserts": "🍰 كيك وحلويات غربية",
                 "pastries_baked": "🥐 مخبوزات وحلويات",
-                "savory_bakery": "🥟 معجنات ومقبلات",
             }
         )
         cat_order = [
             "celebration_cakes",
             "arabic_sweets",
-            "savory_kitchen",
+            "western_pastries",
             "custom_cakes",
             "cakes_desserts",
             "pastries_baked",
-            "savory_bakery",
         ]
         grouped: dict[str, list[MenuCatalogItem]] = {}
         for item in items:
@@ -288,9 +285,9 @@ class System2Responder:
         ]
         section_count = len(ordered_cats)
         header = (
-            f"📋 Al-Jadoor Home Bakery Menu — {section_count} Sections · {len(items)} Dishes"
+            f"📋 Al-Jadoor Sweets & Bakery Menu — {section_count} Sections · {len(items)} Dishes"
             if lang == "en"
-            else f"📋 قائمة مطبخ الجدور البيتي — {section_count} أقسام · {len(items)} صنف"
+            else f"📋 قائمة حلويات ومخبز الجدور — {section_count} أقسام · {len(items)} صنف"
         )
         blocks: list[str] = [header]
         for cat in ordered_cats:
@@ -381,8 +378,8 @@ class System2Responder:
         elif not matched_zones and knowledge.get("not_on_menu"):
             cats = "، ".join(knowledge.get("menu_categories") or [])
             parts.append(
-                "I couldn't find that on our menu. We make cakes and desserts, Arabic sweets, "
-                "savory pastries and home-style meals. Tell me what you're craving and I'll find "
+                "I couldn't find that on our menu. We make celebration cakes, Arabic sweets, "
+                "and western desserts & sweet treats. Tell me what you're craving and I'll find "
                 "the closest match."
                 if lang == "en"
                 else f"للأسف هاد الصنف مش موجود عنا بالقائمة. اللي بنعمله: {cats}. احكيلي شو نفسك فيه وبقترح عليك الأقرب."

@@ -48,17 +48,17 @@ async def test_bare_item_is_inquiry_then_followup_completes_order(tmp_path: Path
             thread_id="flow-bare",
             customer_phone="0790000010",
             customer_name="Umm Lee",
-            text="مسخن",
+            text="تيراميسو",
         )
         assert inquiry["execution_path"] == "AGENT_MENU_INQUIRY"
         assert inquiry["interrupted"] is False
         assert inquiry["approval_card"] is None
-        assert "مسخن" in inquiry["customer_reply"]
+        assert "تيراميسو" in inquiry["customer_reply"]
         assert "د.أ" in inquiry["customer_reply"]
 
         snap = await engine._graph.aget_state({"configurable": {"thread_id": "flow-bare"}})
         draft = dict(snap.values)["pending_clarification_state"]
-        assert draft["items"][0]["raw_name"] == "مسخن"
+        assert draft["items"][0]["raw_name"] == "تيراميسو"
 
         order = await engine.process_message(
             thread_id="flow-bare",
@@ -80,7 +80,7 @@ async def test_bare_item_is_inquiry_then_followup_completes_order(tmp_path: Path
         assert confirmed["approval_card"]["card_type"] == "new_order"
         assert len(confirmed["matched_lines"]) == 1
         assert confirmed["matched_lines"][0]["quantity"] == 2.0
-        assert "مسخن" in confirmed["matched_lines"][0]["name_ar"]
+        assert "تيراميسو" in confirmed["matched_lines"][0]["name_ar"]
     finally:
         await engine.shutdown()
 
@@ -135,7 +135,7 @@ async def test_explicit_order_verb_is_not_treated_as_bare_mention(tmp_path: Path
             thread_id="flow-commit",
             customer_phone="0790000010",
             customer_name="عميل",
-            text="بدي مسخن",
+            text="بدي تيراميسو",
         )
         assert res["execution_path"] != "AGENT_MENU_INQUIRY"
         assert res["clarification_needed"] is True
@@ -190,7 +190,7 @@ def test_followup_quantity_updates_the_remembered_item(tmp_path: Path) -> None:
     )
     extractor = System2Extractor(settings, matcher)
     prior = {
-        "items": [ExtractedItem(raw_name="مسخن", quantity=1.0).model_dump()],
+        "items": [ExtractedItem(raw_name="تيراميسو", quantity=1.0).model_dump()],
         "delivery_mode": "unknown",
         "delivery_zone_raw": None,
         "requested_date_raw": None,
@@ -209,12 +209,12 @@ async def test_watchdog_stop_preserves_the_order_draft(tmp_path: Path) -> None:
 
     engine = await _engine(tmp_path, agent_max_wall_sec=1.0)
     try:
-        # First turn creates a valid order draft with مسخن
+        # First turn creates a valid order draft with تيراميسو
         first = await engine.process_message(
             thread_id="flow-watchdog",
             customer_phone="0790000010",
             customer_name="عميل",
-            text="بدي مسخن",
+            text="بدي تيراميسو",
         )
         assert first["order_draft"]["items"]
 

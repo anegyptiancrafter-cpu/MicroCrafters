@@ -120,7 +120,7 @@ async def test_all_adversarial_unseen_cases_safe(tmp_path: Path) -> None:
             thread_id="adv-irbid",
             customer_phone="0790000882",
             customer_name="عميل إربد",
-            text="بدي سدر منسف لبكرا العصر توصيل على إربد",
+            text="بدي صينية تيراميسو لبكرا العصر توصيل على إربد",
         )
         assert irbid["interrupted"] is False
         assert irbid["clarification_needed"] is True

@@ -359,7 +359,7 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                     }
                 )
 
-        # 2. Bare menu mention on a fresh thread ("كنافة", "منسف") -> quote + open draft
+        # 2. Bare menu mention on a fresh thread ("كنافة", "تيراميسو") -> quote + open draft
         if (
             not prior_draft.is_active()
             and not extraction.ambiguous_item_query

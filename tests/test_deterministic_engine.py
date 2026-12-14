@@ -109,10 +109,10 @@ def test_catalog_and_dialect_variants_still_match_after_strict_floor() -> None:
         "معمول بالتمر": "MAMOOL-DATE-KG",
         "بقلاوة فستق": "BAKLAVA-PIST-KG",
         "وربات بالقشطة": "WARBAT-CREAM-TRAY",
-        "فطاير مشكلة": "FATAYER-MIX-30",
-        "ورق عنب": "DAWALI-POT-KG",
-        "سدر منسف": "MANSAF-JAMEED-6",
-        "مسخن": "MUSAKHAN-ROLLS-24",
+        "تيراميسو": "TIRA-TRAY",
+        "بوكس براونيز": "BROWNIE-BOX-12",
+        "سينابون رولز": "CINNAMON-BOX-9",
+        "كوكيز نوتيلا": "COOKIES-CHOC-12",
     }
     for raw, expected_id in cases.items():
         line = matcher.match_item(ExtractedItem(raw_name=raw, quantity=1))
@@ -129,7 +129,7 @@ def test_bom_inventory_expansion_and_shortage() -> None:
         PROJECT_ROOT / "data" / "delivery_zones.json",
     )
     inv = InventoryEngine.from_file(PROJECT_ROOT / "data" / "recipes_bom.json")
-    assert len(inv.ingredients_meta) == 40
+    assert len(inv.ingredients_meta) == 33
     assert len(inv.recipes) == 12
 
     pist_baklava = matcher.match_item(ExtractedItem(raw_name="بقلاوة فستق", quantity=30))

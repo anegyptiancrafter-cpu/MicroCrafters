@@ -25,9 +25,8 @@ COLLOQUIAL_REPLACEMENTS: list[tuple[str, str]] = [
     ("صواني", "صينيه"),
     ("فانيليا", "فانيلا"),
     ("بسبوسه", "هريسه"),
-    ("محشي ورق عنب", "ورق دوالي"),
-    ("ورق عنب", "ورق دوالي"),
-    ("فطاير", "معجنات"),
+    ("تيرامسو", "تيراميسو"),
+    ("سينامون", "سينابون"),
     ("تورته", "كيكه"),
     ("عشرين نفر", "20 شخص"),
     ("عشر اشخاص", "10 اشخاص"),
@@ -353,8 +352,8 @@ class MenuMatcher:
             preferred_ids = [
                 "CAKE-CHOC-20",
                 "KUNAFA-NABULSI-TRAY",
-                "FATAYER-MIX-30",
-                "MANSAF-JAMEED-6",
+                "TIRA-TRAY",
+                "BROWNIE-BOX-12",
             ]
             ordered = [self._catalog_by_id[i] for i in preferred_ids if i in self._catalog_by_id]
             return ordered[:4] or self.catalog[:4]

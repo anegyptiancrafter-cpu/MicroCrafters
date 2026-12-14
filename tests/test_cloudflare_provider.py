@@ -91,7 +91,7 @@ def test_extractor_uses_cloudflare_as_primary(tmp_path: Path) -> None:
 
     payload = json.dumps(
         {
-            "items": [{"raw_name": "مسخن", "quantity": 2, "unit": "tray"}],
+            "items": [{"raw_name": "تيراميسو", "quantity": 2, "unit": "tray"}],
             "delivery_mode": "pickup",
         }
     )
@@ -103,9 +103,9 @@ def test_extractor_uses_cloudflare_as_primary(tmp_path: Path) -> None:
         settings.resolve_path(settings.menu_catalog_path),
         settings.resolve_path(settings.delivery_zones_path),
     )
-    res = System2Extractor(settings, matcher).extract("بدي ٢ مسخن استلام")
+    res = System2Extractor(settings, matcher).extract("بدي ٢ تيراميسو استلام")
     assert res.model_used.startswith("cloudflare:")
-    assert res.items[0].raw_name == "مسخن"
+    assert res.items[0].raw_name == "تيراميسو"
     assert res.items[0].quantity == 2.0
 
 

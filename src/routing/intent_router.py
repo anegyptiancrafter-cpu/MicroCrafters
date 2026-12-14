@@ -88,7 +88,7 @@ _COMPLAINT_MARKERS = (
     "spoiled",
 )
 _COMPLAINT_ISSUE_RE = re.compile(
-    r"(?<!معجنات\s)(?<!حلويات\s)(?<!بقلاوه\s)(?<!فطاير\s)\bمشكله\b"
+    r"(?<!حلويات\s)(?<!بقلاوه\s)(?<!كوكيز\s)\bمشكله\b"
 )
 
 _REPEAT_MARKERS = (
@@ -200,12 +200,13 @@ _ITEM_HINTS = (
     "معمول",
     "بقلاوه",
     "وربات",
-    "معجنات",
-    "فطاير",
-    "مسخن",
-    "دوالي",
-    "ورق عنب",
-    "منسف",
+    "تيراميسو",
+    "تيرامسو",
+    "براونيز",
+    "براوني",
+    "سينابون",
+    "سينامون",
+    "كوكيز",
     "cake",
     "velvet",
     "lotus",
@@ -215,10 +216,13 @@ _ITEM_HINTS = (
     "maamoul",
     "baklava",
     "warbat",
-    "fatayer",
-    "musakhan",
-    "dawali",
-    "mansaf",
+    "tiramisu",
+    "brownies",
+    "brownie",
+    "cinnamon",
+    "cinnabon",
+    "cookies",
+    "cookie",
 )
 
 _ORDER_DETAIL_HINTS = (
