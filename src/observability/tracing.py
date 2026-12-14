@@ -55,7 +55,6 @@ def register_redacted_secrets(settings: Settings) -> None:
         settings.gemini_api_key,
         settings.elevenlabs_api_key,
         settings.openai_api_key,
-        settings.openjev_api_key,
         settings.whatsapp_access_token,
         settings.whatsapp_app_secret,
         settings.langfuse_secret_key,

@@ -1,10 +1,10 @@
-"""Core Pydantic v2 data contracts for MicroCraft."""
+"""Core Pydantic v2 data contracts for WASLA / MicroCraft."""
 
 from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 CAKE_INSCRIPTION_NONE = "NONE"
 GENERIC_CUSTOMER_NAMES: frozenset[str] = frozenset(
@@ -27,7 +27,8 @@ def is_valid_customer_name(name: str | None) -> bool:
     cleaned = (name or "").strip()
     return bool(cleaned) and cleaned.lower() not in GENERIC_CUSTOMER_NAMES
 
-System1Intent = Literal[
+
+IntentKind = Literal[
     "new_order",
     "edit_existing_order",
     "repeat_last_order",
@@ -41,8 +42,7 @@ System1Intent = Literal[
 RouteDecision = Literal[
     "FAST_INQUIRY",
     "OWNER_ESCALATE",
-    "S2_DISAMBIGUATE",
-    "S2_EXTRACT_TO_ENGINE",
+    "ORDER_FLOW",
     "ORDER_SLOT_FILL",
     "OWNER_OPS",
     "CHITCHAT_REPLY",
@@ -100,36 +100,15 @@ class InboundMessage(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class System1TriageResult(BaseModel):
-    """Typed non-autoregressive triage output from Tier 1 (Laya / OpenJev / Fallback)."""
+class IntentRouteResult(BaseModel):
+    """Fast deterministic intent classification and workflow routing decision."""
 
-    intent: System1Intent
-    intent_probs: dict[str, float] = Field(default_factory=dict)
-    prediction_set: list[str] = Field(default_factory=list)
-    abstained: bool = False
-    p_allergy_or_dietary_risk: float = Field(default=0.0, ge=0.0, le=1.0)
-    p_requires_owner_escalation: float = Field(default=0.0, ge=0.0, le=1.0)
-    p_contains_self_correction: float = Field(default=0.0, ge=0.0, le=1.0)
-    complexity_score: float = Field(default=0.3, ge=0.0, le=1.0)
-    latency_ms: float = Field(default=0.0, ge=0.0)
-    backend_used: str = "arabic_rule_router"
-    allergy_flag: bool = False
-    allergy_triggers: list[str] = Field(default_factory=list)
-
-    @field_validator("intent_probs")
-    @classmethod
-    def validate_probs(cls, value: dict[str, float]) -> dict[str, float]:
-        """Clamp probabilities to [0.0, 1.0]."""
-        return {k: min(1.0, max(0.0, float(v))) for k, v in value.items()}
-
-
-class PolicyDecision(BaseModel):
-    """Deterministic System 1 routing policy result."""
-
+    intent: IntentKind
     route: RouteDecision
-    allergy_flag: bool = False
-    allergy_triggers: list[str] = Field(default_factory=list)
-    max_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    has_self_correction: bool = False
+    is_compound: bool = False
+    latency_ms: float = Field(default=0.0, ge=0.0)
     reasons: list[str] = Field(default_factory=list)
 
 
@@ -146,7 +125,7 @@ class STTResult(BaseModel):
 
 
 class ExtractedItem(BaseModel):
-    """Single bakery item extracted from Levantine customer message."""
+    """Single bakery item extracted from a customer message."""
 
     raw_name: str
     quantity: float = Field(default=1.0, gt=0.0)
@@ -155,11 +134,10 @@ class ExtractedItem(BaseModel):
     servings: int | None = Field(default=None, gt=0)
     custom_inscription: str | None = None
     notes: str | None = None
-    allergy_exclusions: list[str] = Field(default_factory=list)
 
 
 class System2ExtractionResult(BaseModel):
-    """Structured extraction from Tier 3 System 2 LLM or deterministic parser."""
+    """Structured extraction from the LLM extractor or deterministic fallback."""
 
     items: list[ExtractedItem] = Field(default_factory=list)
     ambiguous_item_query: str | None = None
@@ -197,7 +175,6 @@ class OrderDraftItem(BaseModel):
     is_custom_cake: bool = False
     custom_inscription: str | None = None
     servings: int | None = None
-    allergy_exclusions: list[str] = Field(default_factory=list)
 
 
 class OrderDraft(BaseModel):
@@ -219,9 +196,6 @@ class OrderDraft(BaseModel):
     customer_name: str | None = None
     customer_phone: str | None = None
     cake_inscription: str | None = None
-    allergy_flag: bool = False
-    allergy_notes: str | None = None
-    allergy_triggers: list[str] = Field(default_factory=list)
     injection_detected: bool = False
     discount_request_ignored: bool = False
     cancel_requested: bool = False
@@ -269,7 +243,6 @@ class OrderDraft(BaseModel):
             or self.requested_date_raw
             or self.requested_time_raw
             or self.cake_inscription
-            or self.allergy_flag
         )
 
     def missing_slots(self) -> list[str]:
@@ -315,7 +288,8 @@ class MenuCatalogItem(BaseModel):
     prep_hours: float = Field(ge=0.5)
     oven_units: int = Field(ge=1)
     is_custom_cake: bool = False
-    contains_allergens: list[str] = Field(default_factory=list)
+    description_ar: str = ""
+    description_en: str = ""
     aliases: list[str] = Field(default_factory=list)
 
 
@@ -346,8 +320,6 @@ class MatchedOrderLine(BaseModel):
     is_custom_cake: bool = False
     servings: int | None = None
     custom_inscription: str | None = None
-    allergy_exclusions: list[str] = Field(default_factory=list)
-    contains_allergens: list[str] = Field(default_factory=list)
 
 
 class PricingBreakdown(BaseModel):
@@ -401,7 +373,7 @@ class OvenSlotCheckResult(BaseModel):
 
 
 class OwnerApprovalCard(BaseModel):
-    """Idempotent approval card surfaced to bakery owner via WhatsApp / Console HITL."""
+    """Idempotent approval card surfaced to bakery owner via Telegram / WhatsApp / Dashboard HITL."""
 
     approval_id: str
     run_id: str
@@ -410,7 +382,6 @@ class OwnerApprovalCard(BaseModel):
         "new_order",
         "edit_order",
         "repeat_order",
-        "allergy_review",
         "cancel_escalation",
         "complaint_escalation",
         "owner_ops_procurement",
@@ -418,7 +389,6 @@ class OwnerApprovalCard(BaseModel):
     ]
     customer_phone: str
     customer_name: str
-    allergy_banner: str | None = None
     security_banner: str | None = None
     summary_ar: str
     summary_en: str

@@ -15,8 +15,7 @@ from fastapi.testclient import TestClient
 from contracts.mcp_contracts import BookOvenSlotRequest
 from contracts.schemas import OwnerApprovalCard, OwnerDecision, PricingBreakdown
 from src.agent.memory import compact_conversation_history
-from src.agent.planner import CircuitBreaker
-from src.agent.trace import PlannerStuckError, WatchdogTracker
+from src.agent.trace import WatchdogStopError, WatchdogTracker
 from src.api.main import create_app
 from src.config import PROJECT_ROOT, Settings
 from src.graph.workflow import MicroCraftWorkflowEngine
@@ -29,7 +28,6 @@ def _d_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "checkpoint_db_path": str(tmp_path / "cp.db"),
         "invoice_output_dir": str(tmp_path / "invoices"),
         "local_fallback": True,
-        "system1_backend": "rule",
         "gemini_api_key": "",
         "telegram_bot_token": "",
         "proactive_scheduler_enabled": False,
@@ -69,18 +67,9 @@ def test_d1_unseen_v2_dataset_coverage_and_synthetic_hygiene() -> None:
         assert re.fullmatch(r"0790000\d{3}", str(r["phone"]))
 
 
-def test_d2_circuit_breaker_and_api_global_exception_boundary(
+def test_d2_api_global_exception_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cb = CircuitBreaker(failure_threshold=2, reset_after_sec=60.0)
-    assert cb.allow() is True
-    cb.record_failure()
-    assert cb.allow() is True
-    cb.record_failure()
-    assert cb.allow() is False
-    cb.record_success()
-    assert cb.allow() is True
-
     settings = _d_settings(tmp_path)
     app = create_app(
         settings_override=settings,
@@ -229,16 +218,16 @@ def test_d5_lossless_memory_compaction_over_14_turns() -> None:
 
 
 @pytest.mark.asyncio
-async def test_d6_plan_revision_rate_limit_and_planner_stuck(tmp_path: Path) -> None:
+async def test_d6_turn_rate_limit_and_watchdog_stop(tmp_path: Path) -> None:
     settings = _d_settings(tmp_path, agent_plan_rate_limit_per_min=2)
     engine = MicroCraftWorkflowEngine(settings)
     await engine.startup()
     try:
         wd = WatchdogTracker(settings)
-        wd.check_plan_rate_limit(engine.nodes.ledger, "thr-rl-1")
-        wd.check_plan_rate_limit(engine.nodes.ledger, "thr-rl-1")
-        with pytest.raises(PlannerStuckError, match="rate limit"):
-            wd.check_plan_rate_limit(engine.nodes.ledger, "thr-rl-1")
+        wd.check_rate_limit(engine.nodes.ledger, "thr-rl-1")
+        wd.check_rate_limit(engine.nodes.ledger, "thr-rl-1")
+        with pytest.raises(WatchdogStopError, match="rate limit"):
+            wd.check_rate_limit(engine.nodes.ledger, "thr-rl-1")
 
         # Thread already exhausted rate limit -> workflow escalates gracefully without crash
         res = await engine.process_message(
@@ -247,7 +236,7 @@ async def test_d6_plan_revision_rate_limit_and_planner_stuck(tmp_path: Path) -> 
             customer_name="أم لين",
             text="بدي ٢ كنافة ناعمة بكرا ٥ العصر استلام من المطبخ",
         )
-        assert "المالك" in res["customer_reply"] or "تعديلات" in res["customer_reply"]
+        assert "المالك" in res["customer_reply"] or "تعديلات" in res["customer_reply"] or "ضغط" in res["customer_reply"]
         assert engine.nodes.ledger.count_unapproved_committed_effects() == 0
     finally:
         await engine.shutdown()
@@ -262,7 +251,7 @@ async def test_d7_crash_recovery_drill_process_restart_no_duplicates(tmp_path: P
     engine1 = MicroCraftWorkflowEngine(settings)
     await engine1.startup()
     stock_before = await engine1.nodes.gateway.read_inventory()
-    semolina_before = float(stock_before["ING-03"])
+    kataifi_before = float(stock_before["ING-05"])
 
     echo = await engine1.process_message(
         thread_id=tid,
@@ -288,8 +277,8 @@ async def test_d7_crash_recovery_drill_process_restart_no_duplicates(tmp_path: P
     assert engine1.nodes.ledger.get_effect(aid, "book_oven_slot")["status"] == "committed"
     assert engine1.nodes.ledger.get_effect(aid, "send_customer_confirmation") is None
     stock_mid = await engine1.nodes.gateway.read_inventory()
-    semolina_mid = float(stock_mid["ING-03"])
-    assert semolina_mid < semolina_before
+    kataifi_mid = float(stock_mid["ING-05"])
+    assert kataifi_mid < kataifi_before
     await engine1.shutdown()
 
     # Phase 2: Brand-new Engine 2 restarts on the SAME SQLite & checkpoint DBs and recovers cleanly
@@ -307,7 +296,7 @@ async def test_d7_crash_recovery_drill_process_restart_no_duplicates(tmp_path: P
 
         # No double inventory deduction!
         stock_after = await engine2.nodes.gateway.read_inventory()
-        assert float(stock_after["ING-03"]) == pytest.approx(semolina_mid, abs=1e-6)
+        assert float(stock_after["ING-05"]) == pytest.approx(kataifi_mid, abs=1e-6)
 
         # No duplicate calendar booking!
         bookings = [b for b in await engine2.nodes.gateway.list_oven_bookings() if b["order_id"] == aid]

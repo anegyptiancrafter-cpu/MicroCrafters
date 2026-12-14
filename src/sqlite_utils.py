@@ -34,6 +34,12 @@ def configure_database(url: str | None) -> None:
             _STORE = PgStore(dsn)
         else:
             _STORE = None
+    try:
+        from src.tenancy import clear_tenant_cache
+
+        clear_tenant_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def get_pg_store() -> Any:

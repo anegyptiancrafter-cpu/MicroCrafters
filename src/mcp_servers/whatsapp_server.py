@@ -353,9 +353,11 @@ def _backend() -> WhatsAppBackend:
     s = get_active_settings()
     key = (
         str(s.sqlite_db_path),
+        s.database_url,
         s.whatsapp_phone_number_id,
         s.whatsapp_access_token,
         s.whatsapp_api_version,
+        s.local_fallback,
     )
     backend = _BACKEND_CACHE.get(key)
     if backend is None:

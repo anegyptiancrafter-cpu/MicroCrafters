@@ -248,66 +248,71 @@ class System2Responder:
         active_draft: OrderDraft | None = None,
         supported_zones: list[DeliveryZone] | None = None,
     ) -> str:
-        """Render a clean, category-grouped menu deterministically (never truncated or squashed)."""
+        """Render a clean, professional section-grouped menu deterministically."""
         cat_labels = (
             {
-                "custom_cakes": "Celebration Cakes",
-                "cakes_desserts": "Cakes & Desserts",
-                "arabic_sweets": "Arabic Sweets",
-                "pastries_baked": "Pastries & Baked Goods",
-                "savory_bakery": "Savory Bakery",
-                "savory_kitchen": "Homemade Jordanian Dishes",
+                "celebration_cakes": "🎂 Celebration Cakes & Desserts",
+                "arabic_sweets": "🍯 Artisan Arabic Sweets",
+                "savory_kitchen": "🍽️ Savory Bakery & Jordanian Kitchen",
+                "custom_cakes": "🎂 Celebration Cakes",
+                "cakes_desserts": "🍰 Cakes & Desserts",
+                "pastries_baked": "🥐 Pastries & Baked Goods",
+                "savory_bakery": "🥟 Savory Bakery",
             }
             if lang == "en"
             else {
-                "custom_cakes": "كيكات المناسبات",
-                "cakes_desserts": "كيك وحلويات غربية",
-                "arabic_sweets": "حلويات عربية",
-                "pastries_baked": "مخبوزات وحلويات",
-                "savory_bakery": "معجنات ومقبلات",
-                "savory_kitchen": "طبخ بيتي أردني",
+                "celebration_cakes": "🎂 كيكات وحلويات فاخرة",
+                "arabic_sweets": "🍯 الحلويات الشرقية التراثية",
+                "savory_kitchen": "🍽️ المعجنات والمطبخ الأردني البيتي",
+                "custom_cakes": "🎂 كيكات المناسبات",
+                "cakes_desserts": "🍰 كيك وحلويات غربية",
+                "pastries_baked": "🥐 مخبوزات وحلويات",
+                "savory_bakery": "🥟 معجنات ومقبلات",
             }
         )
         cat_order = [
+            "celebration_cakes",
+            "arabic_sweets",
+            "savory_kitchen",
             "custom_cakes",
             "cakes_desserts",
-            "arabic_sweets",
             "pastries_baked",
             "savory_bakery",
-            "savory_kitchen",
         ]
         grouped: dict[str, list[MenuCatalogItem]] = {}
         for item in items:
             grouped.setdefault(item.category, []).append(item)
 
-        header = (
-            f"Full Menu — {len(items)} items"
-            if is_full_menu and lang == "en"
-            else (
-                f"القائمة الكاملة — {len(items)} صنف"
-                if is_full_menu
-                else (
-                    "Highlights from our menu:" if lang == "en" else "أبرز الأصناف المتوفرة عندنا:"
-                )
-            )
-        )
-        blocks: list[str] = [header]
         ordered_cats = [c for c in cat_order if c in grouped] + [
             c for c in grouped if c not in cat_order
         ]
+        section_count = len(ordered_cats)
+        header = (
+            f"📋 Al-Jadoor Home Bakery Menu — {section_count} Sections · {len(items)} Dishes"
+            if lang == "en"
+            else f"📋 قائمة مطبخ الجدور البيتي — {section_count} أقسام · {len(items)} صنف"
+        )
+        blocks: list[str] = [header]
         for cat in ordered_cats:
             title = cat_labels.get(cat, cat)
-            if lang == "en":
-                lines = [f"• {i.name_en} — {i.price_jod:.2f} JOD" for i in grouped[cat]]
-            else:
-                lines = [f"• {i.name_ar} — {i.price_jod:.2f} د.أ" for i in grouped[cat]]
+            lines: list[str] = []
+            for item in grouped[cat]:
+                if lang == "en":
+                    line = f"• {item.name_en} — {item.price_jod:.2f} JOD"
+                    if item.description_en:
+                        line += f"\n   {item.description_en}"
+                else:
+                    line = f"• {item.name_ar} — {item.price_jod:.2f} د.أ"
+                    if item.description_ar:
+                        line += f"\n   {item.description_ar}"
+                lines.append(line)
             blocks.append(f"\n{title}\n" + "\n".join(lines))
 
         if not is_full_menu and total_catalog_count > len(items):
             blocks.append(
-                "Want to see the rest? Just reply \"full menu\"."
+                "\nWant to see the rest? Just reply \"full menu\"."
                 if lang == "en"
-                else "إذا حبيت تشوف بقية الأصناف، اكتب «المنيو الكامل»."
+                else "\nإذا حبيت تشوف بقية الأصناف، اكتب «المنيو الكامل»."
             )
 
         if active_draft is not None and active_draft.is_active():
@@ -336,11 +341,13 @@ class System2Responder:
                     q = ""
             if q:
                 blocks.append(
-                    f"\n\nTo continue your order: {q}" if lang == "en" else f"\n\nوبنكمل من وين وقفنا: {q}"
+                    f"\nTo continue your order: {q}" if lang == "en" else f"\nوبنكمل من وين وقفنا: {q}"
                 )
-        elif not is_full_menu:
+        else:
             blocks.append(
-                "Which item would you like to order?" if lang == "en" else "أي صنف بتحب تطلب اليوم؟"
+                "\n🚚 Delivery across Amman, Zarqa & Salt, or free pickup from Tabarbour.\nWhich dish would you like to order?"
+                if lang == "en"
+                else "\n🚚 توصيل لمناطق عمّان والزرقاء والسلط أو استلام مجاني من طبربور.\nأي صنف بتحب تطلب اليوم؟"
             )
         return "\n".join(blocks).strip()
 
@@ -494,7 +501,7 @@ class System2Responder:
             "note": (
                 f"Answer directly in {'English' if lang == 'en' else 'Arabic'} with exact prices and delivery fees. "
                 "Use menu_knowledge (item details, policy answers) to answer questions about "
-                "ingredients, allergens, size, prep time and how things are sold; never go beyond it. "
+                "ingredients, size, prep time and how things are sold; never go beyond it. "
                 "If menu_knowledge.not_on_menu is true, say plainly the item is not on the menu and "
                 "suggest the menu_categories. If an item is sold per tray/box/cake and the customer "
                 "asked for kilos (or similar), explain how it is actually sold. "
@@ -579,10 +586,6 @@ class System2Responder:
                         else ""
                     )
                 )
-            if card.allergy_banner:
-                blocks.append(
-                    "Your allergy note was forwarded to the owner for a manual safety review before any confirmation."
-                )
             blocks.append("You'll get a confirmation as soon as the owner approves.")
         else:
             blocks.append(
@@ -632,10 +635,6 @@ class System2Responder:
                         else ""
                     )
                 )
-            if card.allergy_banner:
-                blocks.append(
-                    "رفعنا تنبيه الحساسية للمالك يراجعه يدوياً قبل أي تأكيد."
-                )
             blocks.append("رح يوصلك تأكيد أول ما يوافق المالك.")
 
         fallback_reply = "\n\n".join(blocks)
@@ -662,7 +661,6 @@ class System2Responder:
                 if card.pricing
                 else None
             ),
-            "allergy_escalated_to_owner": bool(card.allergy_banner),
             "deposit_rate": f"{int(round(DEPOSIT_RATE * 100))}%",
             "min_lead_hours_required": int(card.oven_slot.min_lead_hours_required)
             if card.oven_slot
@@ -683,8 +681,7 @@ class System2Responder:
             "strict_rule": (
                 f"Reply in {'English' if lang == 'en' else 'Arabic'}. "
                 "Include the itemized summary, exact total, delivery fee, deposit, address, time and order_ref. "
-                "CLEARLY state it was sent to the owner for approval and is NOT confirmed yet. "
-                "If allergy_escalated_to_owner is true, NEVER guarantee allergen-free."
+                "CLEARLY state it was sent to the owner for approval and is NOT confirmed yet."
             ),
         }
         return self._generate_reply(
@@ -968,7 +965,7 @@ class System2Responder:
         """Generate a reply, then enforce the independent Response Verification Engine (fail-closed).
 
         No provider output and no deterministic fallback reaches the customer unless every
-        material claim (numbers, IDs, URLs, commitments, discounts, allergen, payment) is
+        material claim (numbers, IDs, URLs, commitments, discounts, payment) is
         supported by `verified_facts`. Otherwise the fixed abstain message is returned.
         """
         candidate = self._generate_candidate(

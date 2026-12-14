@@ -330,26 +330,31 @@ class MenuMatcher:
         if not query:
             return None
         if query in AMBIGUOUS_CAKE_QUERIES:
-            cakes = [c for c in self.catalog if c.category == "custom_cakes"]
-            preferred_ids = ["CAKE-CHOC-20", "CAKE-CHOC-10", "CAKE-VAN-20", "CAKE-REDV-20"]
+            cakes = [
+                c
+                for c in self.catalog
+                if c.category in {"celebration_cakes", "custom_cakes"} or c.is_custom_cake
+            ]
+            preferred_ids = ["CAKE-CHOC-20", "CAKE-REDV-15", "CAKE-LOTUS-15", "CHEESE-SAN-SEB"]
             by_id = {c.item_id: c for c in cakes}
             ordered = [by_id[i] for i in preferred_ids if i in by_id]
             return ordered[:4] or cakes[:4]
         if query in AMBIGUOUS_SWEETS_QUERIES:
+            sweets = [c for c in self.catalog if c.category == "arabic_sweets"]
             preferred_ids = [
-                "KUNAFA-KHISHNA-TRAY",
+                "KUNAFA-NABULSI-TRAY",
                 "MAMOOL-DATE-KG",
                 "BAKLAVA-PIST-KG",
-                "CAKE-CHOC-20",
+                "WARBAT-CREAM-TRAY",
             ]
             ordered = [self._catalog_by_id[i] for i in preferred_ids if i in self._catalog_by_id]
-            return ordered[:4] or self.catalog[:4]
+            return ordered[:4] or sweets[:4] or self.catalog[:4]
         if query in AMBIGUOUS_FOOD_QUERIES:
             preferred_ids = [
                 "CAKE-CHOC-20",
-                "KUNAFA-KHISHNA-TRAY",
-                "MAMOOL-DATE-KG",
-                "MUSAKHAN-ROLLS-24",
+                "KUNAFA-NABULSI-TRAY",
+                "FATAYER-MIX-30",
+                "MANSAF-JAMEED-6",
             ]
             ordered = [self._catalog_by_id[i] for i in preferred_ids if i in self._catalog_by_id]
             return ordered[:4] or self.catalog[:4]
@@ -365,13 +370,6 @@ class MenuMatcher:
 
         best_item: MenuCatalogItem | None = None
         best_score = -1.0
-        exclusions_norm = {normalize_arabic(a) for a in extracted.allergy_exclusions}
-        wants_gf = (
-            "جلوتين" in query
-            or "قمح" in query
-            or "gluten" in query
-            or bool(exclusions_norm & {"gluten", "wheat", "جلوتين", "قمح"})
-        )
 
         for item, candidates in self._catalog_candidates:
             item_best = 0.0
@@ -396,14 +394,13 @@ class MenuMatcher:
             if extracted.servings is not None and item.is_custom_cake:
                 if f"({extracted.servings}" in item.name_en or str(extracted.servings) in item.item_id:
                     item_best += 12.0
-                elif extracted.servings >= 16 and "20" in item.item_id or extracted.servings <= 12 and "10" in item.item_id:
+                elif (
+                    extracted.servings >= 16
+                    and "20" in item.item_id
+                    or extracted.servings <= 15
+                    and "15" in item.item_id
+                ):
                     item_best += 8.0
-
-            # Disambiguate gluten-free cake explicitly if requested (in query or allergy_exclusions)
-            if wants_gf and "GF" in item.item_id:
-                item_best += 15.0
-            elif not wants_gf and "GF" in item.item_id:
-                item_best -= 15.0
 
             # Disambiguate kunafa coarse vs fine
             if "ناعم" in query and "NAEMA" in item.item_id or "خشن" in query and "KHISHNA" in item.item_id:
@@ -438,8 +435,6 @@ class MenuMatcher:
             is_custom_cake=best_item.is_custom_cake,
             servings=extracted.servings,
             custom_inscription=extracted.custom_inscription,
-            allergy_exclusions=list(extracted.allergy_exclusions),
-            contains_allergens=list(best_item.contains_allergens),
         )
 
     def match_items(self, items: list[ExtractedItem]) -> tuple[list[MatchedOrderLine], list[str]]:
@@ -545,34 +540,18 @@ class MenuMatcher:
             return list(self.catalog)
 
         if self.is_menu_browse_request(query_text):
-            # Diverse cross-category overview (up to 2 signature items per category)
-            featured_ids = [
-                "CAKE-CHOC-20",
-                "CAKE-REDV-20",
-                "CHEESE-SAN-SEB",
-                "TIRA-TRAY",
-                "KUNAFA-NAEMA-TRAY",
-                "MAMOOL-DATE-KG",
-                "CINNAMON-BOX-9",
-                "COOKIES-CHOC-12",
-                "FATAYER-MIX-30",
-                "SFEEHA-MEAT-24",
-                "DAWALI-POT-KG",
-                "MANSAF-JAMEED-6",
-            ]
-            picked = [self._catalog_by_id[i] for i in featured_ids if i in self._catalog_by_id]
-            if picked:
-                return picked[: max(top_k, 12)]
+            if len(self.catalog) <= 12:
+                return list(self.catalog)
             seen_per_cat: dict[str, int] = {}
-            fallback: list[MenuCatalogItem] = []
+            picked: list[MenuCatalogItem] = []
             for item in self.catalog:
                 cnt = seen_per_cat.get(item.category, 0)
-                if cnt < 2:
+                if cnt < 4:
                     seen_per_cat[item.category] = cnt + 1
-                    fallback.append(item)
-                if len(fallback) >= max(top_k, 12):
+                    picked.append(item)
+                if len(picked) >= max(top_k, 12):
                     break
-            return fallback
+            return picked
 
         amb = self.is_ambiguous_item_query(query_text)
         if amb is not None:
@@ -589,14 +568,12 @@ class MenuMatcher:
                 "لوتس",
                 "تشيز",
                 "سيباستيان",
-                "جلوتين",
                 "chocolate",
                 "vanilla",
                 "velvet",
                 "pistachio",
                 "lotus",
                 "cheese",
-                "gluten",
             )
         ):
             cakes = self.is_ambiguous_item_query("cake")

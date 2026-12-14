@@ -1,4 +1,4 @@
-"""LangGraph state definition and custom OrderDraft merge reducer for MicroCraft."""
+"""LangGraph state definition and custom OrderDraft merge reducer for WASLA."""
 
 from __future__ import annotations
 
@@ -44,9 +44,6 @@ _ORDER_DRAFT_DEFAULTS: dict[str, Any] = {
     "customer_name": None,
     "customer_phone": None,
     "cake_inscription": None,
-    "allergy_flag": False,
-    "allergy_notes": None,
-    "allergy_triggers": [],
     "injection_detected": False,
     "discount_request_ignored": False,
     "cancel_requested": False,
@@ -76,9 +73,6 @@ def _order_signature(draft: dict[str, Any]) -> str:
         "requested_time_raw": draft.get("requested_time_raw"),
         "customer_name": draft.get("customer_name"),
         "cake_inscription": draft.get("cake_inscription"),
-        "allergy_flag": bool(draft.get("allergy_flag")),
-        "allergy_notes": draft.get("allergy_notes"),
-        "allergy_triggers": draft.get("allergy_triggers") or [],
         "quantity_explicit": bool(draft.get("quantity_explicit", True)),
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
@@ -88,18 +82,7 @@ def merge_order_draft(
     left: dict[str, Any] | None,
     right: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """LangGraph custom reducer merging incremental OrderDraft updates without slot amnesia.
-
-    Contract:
-    - `right is None`: preserves `left` untouched.
-    - `right.get("reset_draft")`: clears the draft to `None`.
-    - Non-null fields from `right` merge into `left`; `None` NEVER overwrites existing values.
-    - Switching `fulfillment_method` to `"pickup"` clears `delivery_zone`, `zone_id`,
-      `delivery_zone_id`, `delivery_address`, `delivery_fee_jod`, and `rejected_zone_query`.
-    - `allergy_flag` is sticky `True` once triggered anywhere in the thread.
-    - Any mutation to order-affecting fields resets `customer_confirmed = False` and
-      invalidates `summary_hash`.
-    """
+    """LangGraph custom reducer merging incremental OrderDraft updates without slot amnesia."""
     if right is None:
         return left
     if right.get("reset_draft"):
@@ -114,7 +97,7 @@ def merge_order_draft(
     before_sig = _order_signature(base)
     left_summary_hash = base.get("summary_hash")
 
-    # 1. Fulfillment method & delivery fields (pickup explicitly clears zone + address + fee)
+    # 1. Fulfillment method & delivery fields
     new_method = right.get("fulfillment_method")
     if new_method in {"delivery", "pickup"}:
         base["fulfillment_method"] = new_method
@@ -177,7 +160,6 @@ def merge_order_draft(
                     if sku:
                         idx_by_sku[sku] = len(merged_items) - 1
             base["items"] = merged_items
-        # Confirmed catalog item resolves prior ambiguous query unless explicitly kept
         if not right.get("ambiguous_item_query"):
             base["ambiguous_item_query"] = None
             base["ambiguous_candidates"] = []
@@ -198,7 +180,7 @@ def merge_order_draft(
     if right.get("clear_requested_datetime"):
         base["requested_datetime"] = None
 
-    # 3. Cake inscription (sync with custom cake items)
+    # 3. Cake inscription
     if right.get("cake_inscription") is not None and str(right["cake_inscription"]).strip() != "":
         base["cake_inscription"] = str(right["cake_inscription"]).strip()
     elif not base.get("cake_inscription"):
@@ -221,7 +203,7 @@ def merge_order_draft(
             synced_items.append(item_copy)
         base["items"] = synced_items
 
-    # 4. Non-null scalar fields (None never overwrites collected slots)
+    # 4. Non-null scalar fields
     new_name = right.get("customer_name")
     if new_name is not None and str(new_name).strip() != "":
         cand_name = str(new_name).strip()
@@ -245,13 +227,7 @@ def merge_order_draft(
     if "quantity_explicit" in right and right["quantity_explicit"] is not None:
         base["quantity_explicit"] = bool(right["quantity_explicit"])
 
-    # 5. Sticky allergy, cancel & security flags + merged notes/triggers
-    base["allergy_flag"] = bool(base.get("allergy_flag")) or bool(right.get("allergy_flag"))
-    merged_triggers = list(
-        dict.fromkeys([*(base.get("allergy_triggers") or []), *(right.get("allergy_triggers") or [])])
-    )
-    if merged_triggers:
-        base["allergy_triggers"] = merged_triggers
+    # 5. Sticky cancel & security flags
     base["injection_detected"] = bool(base.get("injection_detected")) or bool(
         right.get("injection_detected")
     )
@@ -261,16 +237,8 @@ def merge_order_draft(
     base["cancel_requested"] = bool(base.get("cancel_requested")) or bool(
         right.get("cancel_requested")
     )
-    new_allergy_notes = right.get("allergy_notes")
-    if new_allergy_notes is not None and str(new_allergy_notes).strip():
-        old_notes = str(base.get("allergy_notes") or "").strip()
-        cand_notes = str(new_allergy_notes).strip()
-        if not old_notes:
-            base["allergy_notes"] = cand_notes
-        elif cand_notes not in old_notes:
-            base["allergy_notes"] = f"{old_notes}؛ {cand_notes}"
 
-    # 6. Asked slots & ask counts (idempotent across LangGraph reducer passes)
+    # 6. Asked slots & ask counts
     counts: dict[str, int] = {
         str(k): int(v) for k, v in (base.get("slot_ask_counts") or {}).items()
     }
@@ -325,7 +293,7 @@ def merge_order_draft(
 
 
 class MicroCraftState(TypedDict, total=False):
-    """Durable checkpointed state passed through MicroCraft's LangGraph StateGraph."""
+    """Durable checkpointed state passed through WASLA's LangGraph StateGraph."""
 
     thread_id: str
     run_id: str
@@ -343,15 +311,19 @@ class MicroCraftState(TypedDict, total=False):
     stt_provider_override: str | None
 
     stt_result: dict[str, Any] | None
-    triage_result: dict[str, Any] | None
-    policy_decision: dict[str, Any] | None
+    route_result: dict[str, Any] | None
     extraction_result: dict[str, Any] | None
     pending_clarification_state: dict[str, Any] | None
     order_draft: Annotated[dict[str, Any] | None, merge_order_draft]
-
     clarification_needed: bool
     execution_path: str
-    customer_reply: str
+
+    active_plan_id: str | None
+    evidence_bundle: dict[str, Any] | None
+    multi_intent_summary: str | None
+    dry_run_report: dict[str, Any] | None
+    verification_report: dict[str, Any] | None
+    simulate_crash_after_effect: str | None
 
     matched_lines: list[dict[str, Any]]
     unmatched_queries: list[str]
@@ -359,8 +331,8 @@ class MicroCraftState(TypedDict, total=False):
     pricing: dict[str, Any] | None
     inventory_check: dict[str, Any] | None
     oven_slot: dict[str, Any] | None
-    existing_order: dict[str, Any] | None
     procurement_items: list[dict[str, Any]]
+    existing_order: dict[str, Any] | None
 
     approval_card: dict[str, Any] | None
     hitl_dispatched: bool
@@ -370,18 +342,8 @@ class MicroCraftState(TypedDict, total=False):
     calendar_booking: dict[str, Any] | None
     invoice_result: dict[str, Any] | None
     whatsapp_dispatches: list[dict[str, Any]]
+
+    customer_reply: str
     audit_hashes: list[str]
-
-    # Phase B Agent Subgraph State
-    active_plan_id: str | None
-    agent_plan: dict[str, Any] | None
-    evidence_bundle: dict[str, Any] | None
-    dry_run_report: dict[str, Any] | None
-    verification_report: dict[str, Any] | None
-    planner_mode: str | None
-    active_phases: list[str]
-    multi_intent_summary: str | None
-    simulate_crash_after_effect: str | None
-
     chat_history: Annotated[list[dict[str, str]], _bounded_add(CHAT_HISTORY_LIMIT)]
     trace_events: Annotated[list[dict[str, Any]], _bounded_add(TRACE_EVENTS_LIMIT)]

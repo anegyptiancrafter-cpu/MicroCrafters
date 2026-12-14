@@ -185,7 +185,6 @@ def compute_order_summary_hash(
                     if it.custom_inscription == CAKE_INSCRIPTION_NONE
                     else it.custom_inscription
                 ),
-                "allergy_exclusions": sorted(it.allergy_exclusions or []),
             }
             for it in draft.items
         ],

@@ -17,7 +17,6 @@ def _settings(tmp_path: Path) -> Settings:
         checkpoint_db_path=str(tmp_path / "checkpoints.db"),
         invoice_output_dir=str(tmp_path / "invoices"),
         local_fallback=True,
-        system1_backend="rule",
     )
 
 
@@ -37,7 +36,7 @@ async def test_path1_fast_inquiry_no_hitl(tmp_path: Path) -> None:
         assert "10.00" in res["customer_reply"]
         assert "طبربور" in res["customer_reply"]
         steps = [t["step"] for t in res["trace_events"]]
-        assert steps == ["ingest_stt", "system1_triage", "fast_inquiry"]
+        assert steps == ["ingest_stt", "route_intent", "fast_inquiry"]
     finally:
         await engine.shutdown()
 
@@ -183,27 +182,26 @@ async def test_path2_self_correction_and_repeat_allergy(tmp_path: Path) -> None:
         )
         assert sc["interrupted"] is True
         qtys = {line["item_id"]: line["quantity"] for line in sc["matched_lines"]}
-        assert qtys["KUNAFA-KHISHNA-TRAY"] == 2.0
+        assert qtys["KUNAFA-NABULSI-TRAY"] == 2.0
         assert qtys["MAMOOL-DATE-KG"] == 1.0
 
-        # Repeat-with-edit triggering allergy banner (seeded customer 0790000001)
+        # Repeat-with-edit (seeded customer 0790000001 switching last order to pickup)
         rep_echo = await engine.process_message(
-            thread_id="repeat-allergy-001",
+            thread_id="repeat-edit-001",
             customer_phone="0790000001",
             customer_name="أم عمر",
-            text="زي طلبية الأسبوع الماضي بس بدون جوز",
+            text="زي طلبية الأسبوع الماضي بس خليها استلام من المطبخ لبكرا العصر",
         )
         assert rep_echo["interrupted"] is False
         rep = await engine.process_message(
-            thread_id="repeat-allergy-001",
+            thread_id="repeat-edit-001",
             customer_phone="0790000001",
             customer_name="أم عمر",
             text="تأكيد",
         )
         assert rep["interrupted"] is True
-        assert rep["approval_card"]["card_type"] == "allergy_review"
-        assert rep["approval_card"]["allergy_banner"] is not None
-        assert "جوز" in rep["approval_card"]["allergy_banner"] or "walnut" in rep["approval_card"]["allergy_banner"]
+        assert rep["approval_card"]["card_type"] == "repeat_order"
+        assert rep["approval_card"]["delivery_mode"] == "pickup"
     finally:
         await engine.shutdown()
 

@@ -69,7 +69,7 @@
   }
 
   async function apiFetch(input, init = {}) {
-    const requestInit = { ...init };
+    const requestInit = { cache: "no-store", ...init };
     const headers = new Headers(requestInit.headers || {});
     const token = consoleToken();
     if (token) headers.set("X-Console-Token", token);
@@ -144,16 +144,12 @@
     try {
       traceSource = new EventSource(withConsoleToken(`/api/trace/${encodeURIComponent(threadId)}`));
       const eventTypes = [
-        "plan_created",
+        "route_selected",
         "tool_called",
         "tool_result",
-        "replan",
-        "gate_blocked",
-        "guard_blocked",
         "hitl_dispatched",
         "dry_run_report",
         "watchdog_stop",
-        "planner_stuck",
         "verification_done",
       ];
       eventTypes.forEach((evName) => {
@@ -235,10 +231,9 @@
 
   async function refreshHealth() {
     try {
-      const res = await fetch("/health");
+      const res = await fetch("/health", { cache: "no-store" });
       const data = await res.json();
-      const plannerTag = data.planner_mode ? ` · ${data.planner_mode}` : "";
-      const modeTag = (data.strict_live_ai ? "Live AI" : data.system1_backend) + plannerTag;
+      const modeTag = data.strict_live_ai ? "Live AI" : (data.router || "deterministic");
       systemPaused = Boolean(data.system_paused);
       if (els.pauseToggleBtn) {
         els.pauseToggleBtn.innerHTML = systemPaused
@@ -353,68 +348,31 @@
       els.sttBox.innerHTML = '<span class="muted">Direct text input (STT bypassed).</span>';
     }
 
-    if (res.triage_result) {
-      const t = res.triage_result;
-      const p = res.policy_decision || {};
-      els.latencyBadge.textContent = `${Number(t.latency_ms || 0).toFixed(2)} ms`;
-      const sorted = Object.entries(t.intent_probs || {})
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 4);
-      const bars = sorted
-        .map(([k, v]) => {
-          const pct = Math.max(0, Math.min(100, Number(v || 0) * 100));
-          return `
-            <div class="prob-row">
-              <span class="prob-name">${escapeHtml(k)}</span>
-              <div class="prob-bar-bg"><div class="prob-bar-fill" style="width:${pct}%"></div></div>
-              <span class="prob-pct">${pct.toFixed(0)}%</span>
-            </div>
-          `;
-        })
-        .join("");
+    if (res.route_result) {
+      const r = res.route_result;
+      els.latencyBadge.textContent = `${Number(r.latency_ms || 0).toFixed(2)} ms`;
       els.s1Box.innerHTML = `
         <div class="kv-row">
-          <span class="kv-item"><span class="kv-label">Backend</span> <code>${escapeHtml(t.backend_used)}</code></span>
-          <span class="kv-item"><span class="kv-label">Intent</span> <code>${escapeHtml(t.intent)}</code></span>
-          <span class="kv-item"><span class="kv-label">Route</span> <code>${escapeHtml(p.route || "—")}</code></span>
+          <span class="kv-item"><span class="kv-label">Intent</span> <code>${escapeHtml(r.intent)}</code></span>
+          <span class="kv-item"><span class="kv-label">Route</span> <code>${escapeHtml(r.route || "—")}</code></span>
+          <span class="kv-item"><span class="kv-label">Escalation</span> <strong>${r.requires_owner_escalation ? "Yes" : "No"}</strong></span>
         </div>
-        <div class="kv-row">
-          <span class="kv-item"><span class="kv-label">Conformal</span> <code>${escapeHtml(JSON.stringify(t.prediction_set || []))}</code></span>
-          <span class="kv-item"><span class="kv-label">Allergy</span> <strong style="color:${p.allergy_flag ? "var(--err)" : "var(--text-secondary)"}">${p.allergy_flag ? "Flagged" : "None"}</strong></span>
-        </div>
-        <div class="prob-list">${bars}</div>
+        ${r.reason ? `<div class="muted" style="margin-top:4px">${escapeHtml(r.reason)}</div>` : ""}
       `;
     } else {
-      els.s1Box.innerHTML = '<span class="muted">No classification data yet.</span>';
+      els.s1Box.innerHTML = '<span class="muted">No routing data yet.</span>';
     }
 
     if (els.planBox) {
-      const plan = res.agent_plan;
-      if (plan && Array.isArray(plan.steps)) {
-        const phases = (
-          res.active_phases && res.active_phases.length
-            ? res.active_phases
-            : (plan.sub_goals || []).map((sg) => sg.phase)
-        )
-          .filter(Boolean)
-          .map((ph) => `<code>${escapeHtml(ph)}</code>`)
-          .join(" ");
-        const stepItems = plan.steps
-          .map(
-            (st) =>
-              `<li><code>${escapeHtml(st.id)}</code> <code>${escapeHtml(st.tool)}</code> — <span dir="auto">${escapeHtml(st.why || "")}</span></li>`
-          )
-          .join("");
+      if (res.execution_path) {
         els.planBox.innerHTML = `
           <div class="kv-row">
-            <span class="kv-item"><span class="kv-label">Mode</span> <code>${escapeHtml(res.planner_mode || plan.model_used || "deterministic")}</code></span>
-            <span class="kv-item"><span class="kv-label">Phases</span> ${phases || "—"}</span>
-            <span class="kv-item"><span class="kv-label">Actions</span> <strong>${escapeHtml((plan.proposed_actions || []).length)}</strong></span>
+            <span class="kv-item"><span class="kv-label">Path</span> <code>${escapeHtml(res.execution_path)}</code></span>
+            <span class="kv-item"><span class="kv-label">Plan ID</span> <code>${escapeHtml(res.active_plan_id || "—")}</code></span>
           </div>
-          ${stepItems ? `<ul class="trace-ul">${stepItems}</ul>` : ""}
         `;
       } else {
-        els.planBox.innerHTML = '<span class="muted">No tool plan generated for this turn.</span>';
+        els.planBox.innerHTML = '<span class="muted">No active execution flow.</span>';
       }
     }
 
@@ -504,14 +462,12 @@
     els.hitlStatusBadge.textContent = `AWAITING OWNER · ${card.approval_id}`;
     els.hitlStatusBadge.className = "tag tag-warn";
 
-    const allergyHtml = card.allergy_banner ? `<div class="alert-banner banner-allergy" dir="auto">${escapeHtml(card.allergy_banner)}</div>` : "";
     const securityHtml = card.security_banner ? `<div class="alert-banner banner-security" dir="auto">${escapeHtml(card.security_banner)}</div>` : "";
     const defaultTotal = card.pricing ? Number(card.pricing.total_jod) : 0;
     const defaultDeposit = card.pricing ? Number(card.pricing.deposit_required_jod) : 0;
     const defaultSlot = card.oven_slot ? card.oven_slot.requested_slot_start : "";
 
     els.hitlCardContainer.innerHTML = `
-      ${allergyHtml}
       ${securityHtml}
       <div class="kv-row">
         <span class="kv-item"><span class="kv-label">Type</span> <code>${escapeHtml(card.card_type)}</code></span>

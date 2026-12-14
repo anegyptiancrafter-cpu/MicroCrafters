@@ -81,8 +81,6 @@ class SheetsBackend:
                     scheduled_slot_end TEXT,
                     lines_json TEXT NOT NULL,
                     pricing_json TEXT NOT NULL,
-                    allergy_flag INTEGER NOT NULL DEFAULT 0,
-                    allergy_notes TEXT,
                     owner_notes TEXT,
                     invoice_path TEXT,
                     updated_at TEXT NOT NULL
@@ -147,25 +145,23 @@ class SheetsBackend:
                 if order_count == 0 and not current_tenant():
                     demo_lines = [
                         {
-                            "item_id": "MAMOOL-WALNUT-KG",
-                            "name_ar": "معمول بالجوز البلدي (كيلو)",
-                            "name_en": "Walnut Maamoul Cookies (1 kg)",
-                            "raw_query": "معمول بالجوز",
+                            "item_id": "MAMOOL-DATE-KG",
+                            "name_ar": "معمول تمر عجوة فاخر بالسميد (كيلو)",
+                            "name_en": "Artisan Ajwa Date Maamoul (1 kg)",
+                            "raw_query": "معمول تمر",
                             "match_score": 98.0,
                             "quantity": 1.0,
                             "unit": "kg",
-                            "unit_price_jod": 14.0,
-                            "line_total_jod": 14.0,
+                            "unit_price_jod": 10.0,
+                            "line_total_jod": 10.0,
                             "is_custom_cake": False,
                             "servings": None,
                             "custom_inscription": None,
-                            "allergy_exclusions": [],
-                            "contains_allergens": ["gluten", "dairy", "tree_nuts", "walnut"],
                         },
                         {
-                            "item_id": "KUNAFA-KHISHNA-TRAY",
-                            "name_ar": "صينية كنافة خشنة بالجبنة النابلسية (كبيرة)",
-                            "name_en": "Coarse Nabulsi Cheese Kunafa Tray (Large)",
+                            "item_id": "KUNAFA-NABULSI-TRAY",
+                            "name_ar": "صينية كنافة نابلسية بالجبنة والقطر",
+                            "name_en": "Nabulsi Cheese Kunafa Tray",
                             "raw_query": "صينية كنافة",
                             "match_score": 97.0,
                             "quantity": 1.0,
@@ -175,17 +171,15 @@ class SheetsBackend:
                             "is_custom_cake": False,
                             "servings": None,
                             "custom_inscription": None,
-                            "allergy_exclusions": [],
-                            "contains_allergens": ["gluten", "dairy", "tree_nuts", "pistachio"],
                         },
                     ]
                     demo_pricing = {
-                        "subtotal_jod": 29.0,
+                        "subtotal_jod": 25.0,
                         "delivery_fee_jod": 2.0,
-                        "total_jod": 31.0,
-                        "deposit_required_jod": 9.5,
+                        "total_jod": 27.0,
+                        "deposit_required_jod": 8.0,
                         "deposit_reason": "30% deposit required for orders >= 25 JOD (rounded to nearest 0.5 JOD)",
-                        "remaining_on_delivery_jod": 21.5,
+                        "remaining_on_delivery_jod": 19.0,
                         "discount_applied_jod": 0.0,
                     }
                     conn.execute(
@@ -194,9 +188,9 @@ class SheetsBackend:
                             order_id, thread_id, customer_phone, customer_name, status,
                             delivery_mode, delivery_zone, delivery_address,
                             scheduled_slot_start, scheduled_slot_end,
-                            lines_json, pricing_json, allergy_flag, allergy_notes,
+                            lines_json, pricing_json,
                             owner_notes, invoice_path, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             "ORD-HIST-001",
@@ -211,8 +205,6 @@ class SheetsBackend:
                             "2026-11-25T18:00:00+03:00",
                             json.dumps(demo_lines, ensure_ascii=False),
                             json.dumps(demo_pricing, ensure_ascii=False),
-                            0,
-                            None,
                             "Seed historical completed order",
                             None,
                             "2026-11-25T15:00:00+03:00",
@@ -222,8 +214,8 @@ class SheetsBackend:
                     thurs_lines = [
                         {
                             "item_id": "CAKE-CHOC-20",
-                            "name_ar": "كيكة شوكولاتة بلجيكية (20 شخص)",
-                            "name_en": "Belgian Chocolate Cake (20 Servings)",
+                            "name_ar": "كيكة شوكولاتة بلجيكية فاخرة (20 شخص)",
+                            "name_en": "Belgian Chocolate Celebration Cake (20 Servings)",
                             "raw_query": "كيكة شوكو",
                             "match_score": 99.0,
                             "quantity": 1.0,
@@ -233,8 +225,6 @@ class SheetsBackend:
                             "is_custom_cake": True,
                             "servings": 20,
                             "custom_inscription": "ألف مبروك التخرج",
-                            "allergy_exclusions": [],
-                            "contains_allergens": ["gluten", "dairy", "eggs", "soy"],
                         }
                     ]
                     thurs_pricing = {
@@ -252,9 +242,9 @@ class SheetsBackend:
                             order_id, thread_id, customer_phone, customer_name, status,
                             delivery_mode, delivery_zone, delivery_address,
                             scheduled_slot_start, scheduled_slot_end,
-                            lines_json, pricing_json, allergy_flag, allergy_notes,
+                            lines_json, pricing_json,
                             owner_notes, invoice_path, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             "ORD-THURS-002",
@@ -269,8 +259,6 @@ class SheetsBackend:
                             "2026-12-03T18:00:00+03:00",
                             json.dumps(thurs_lines, ensure_ascii=False),
                             json.dumps(thurs_pricing, ensure_ascii=False),
-                            0,
-                            None,
                             "Seed confirmed Thursday order",
                             None,
                             now_iso,
@@ -393,8 +381,6 @@ class SheetsBackend:
             "scheduled_slot_end": row["scheduled_slot_end"],
             "lines": json.loads(row["lines_json"]),
             "pricing": json.loads(row["pricing_json"]),
-            "allergy_flag": bool(row["allergy_flag"]),
-            "allergy_notes": row["allergy_notes"],
             "owner_notes": row["owner_notes"],
             "invoice_path": row["invoice_path"],
             "updated_at": row["updated_at"],
@@ -414,9 +400,9 @@ class SheetsBackend:
                     order_id, thread_id, customer_phone, customer_name, status,
                     delivery_mode, delivery_zone, delivery_address,
                     scheduled_slot_start, scheduled_slot_end,
-                    lines_json, pricing_json, allergy_flag, allergy_notes,
+                    lines_json, pricing_json,
                     owner_notes, invoice_path, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(order_id) DO UPDATE SET
                     status=excluded.status,
                     delivery_mode=excluded.delivery_mode,
@@ -426,8 +412,6 @@ class SheetsBackend:
                     scheduled_slot_end=excluded.scheduled_slot_end,
                     lines_json=excluded.lines_json,
                     pricing_json=excluded.pricing_json,
-                    allergy_flag=excluded.allergy_flag,
-                    allergy_notes=excluded.allergy_notes,
                     owner_notes=excluded.owner_notes,
                     invoice_path=excluded.invoice_path,
                     updated_at=excluded.updated_at
@@ -445,8 +429,6 @@ class SheetsBackend:
                     req.scheduled_slot_end,
                     lines_json,
                     pricing_json,
-                    1 if req.allergy_flag else 0,
-                    req.allergy_notes,
                     req.owner_notes,
                     req.invoice_path,
                     now_iso,
@@ -582,11 +564,13 @@ def _backend() -> SheetsBackend:
     s = get_active_settings()
     key = (
         str(s.sqlite_db_path),
+        s.database_url,
         str(s.menu_catalog_path),
         str(s.delivery_zones_path),
         str(s.recipes_bom_path),
         s.google_sheets_spreadsheet_id,
         s.google_service_account_json,
+        s.local_fallback,
     )
     backend = _BACKEND_CACHE.get(key)
     if backend is None:

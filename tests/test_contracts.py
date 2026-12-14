@@ -7,26 +7,39 @@ from pydantic import ValidationError
 
 from contracts.schemas import (
     ExtractedItem,
+    IntentRouteResult,
+    MenuCatalogItem,
     OwnerDecision,
-    System1TriageResult,
     System2ExtractionResult,
 )
 
 
-def test_system1_triage_probability_clamping() -> None:
-    triage = System1TriageResult(
-        intent="new_order",
-        intent_probs={"new_order": 1.25, "cancel_or_refund": -0.1},
-        prediction_set=["new_order"],
-        p_allergy_or_dietary_risk=0.05,
-    )
-    assert triage.intent_probs["new_order"] == 1.0
-    assert triage.intent_probs["cancel_or_refund"] == 0.0
+def test_intent_route_result_defaults() -> None:
+    route = IntentRouteResult(intent="new_order", route="ORDER_FLOW", reason="order cue")
+    assert route.intent == "new_order"
+    assert route.route == "ORDER_FLOW"
+    assert route.latency_ms == 0.0
 
 
 def test_extracted_item_rejects_non_positive_quantity() -> None:
     with pytest.raises(ValidationError):
         ExtractedItem(raw_name="معمول", quantity=0.0)
+
+
+def test_menu_catalog_item_accepts_descriptions() -> None:
+    item = MenuCatalogItem(
+        item_id="TEST-1",
+        name_ar="صنف تجريبي",
+        name_en="Test Dish",
+        description_ar="وصف عربي مختصر",
+        description_en="Short English description",
+        category="arabic_sweets",
+        unit="tray",
+        price_jod=15.0,
+        prep_hours=4.0,
+        oven_units=2,
+    )
+    assert item.description_ar == "وصف عربي مختصر"
 
 
 def test_system2_extraction_roundtrip() -> None:

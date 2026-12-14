@@ -62,9 +62,7 @@ async def check_consistency(*, mode: str, runs: int, max_cost: float) -> tuple[d
                 checkpoint_db_path=str(tmp_path / f"cons_cp_{run_idx}.db"),
                 invoice_output_dir=str(tmp_path / f"inv_{run_idx}"),
                 local_fallback=True,
-                system1_backend="rule",
                 gemini_api_key=active_env.gemini_api_key if mode == "live" else "",
-                gemini_planner_model=active_env.gemini_planner_model,
                 agent_max_cost_usd=max(0.001, max_cost),
             )
             engine = MicroCraftWorkflowEngine(settings)

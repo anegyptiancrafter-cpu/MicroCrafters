@@ -21,26 +21,10 @@ from rapidfuzz import fuzz, process
 
 from src.engine.menu_matcher import normalize_arabic
 
-ALLERGEN_AR = {
-    "gluten": "جلوتين",
-    "dairy": "ألبان",
-    "eggs": "بيض",
-    "soy": "صويا",
-    "tree_nuts": "مكسرات",
-    "pistachio": "فستق",
-    "walnut": "جوز",
-    "almond": "لوز",
-    "hazelnut": "بندق",
-    "sesame": "سمسم",
-    "pine_nuts": "صنوبر",
-}
 CATEGORY_AR = {
-    "custom_cakes": "كيكات مناسبات",
-    "cakes_desserts": "حلويات وكيكات جاهزة",
-    "arabic_sweets": "حلويات عربية",
-    "pastries_baked": "مخبوزات وخبز",
-    "savory_bakery": "معجنات مالحة",
-    "savory_kitchen": "أكلات مطبخ ووجبات",
+    "celebration_cakes": "كيكات وحلويات فاخرة",
+    "arabic_sweets": "الحلويات الشرقية التراثية",
+    "savory_kitchen": "المعجنات والمطبخ الأردني البيتي",
 }
 UNIT_AR = {"cake": "للكيكة", "tray": "للصينية", "box": "للبوكس", "kg": "للكيلو", "piece": "للحبة"}
 UNIT_NOUN_AR = {"cake": "كيكة", "tray": "صينية", "box": "بوكس", "kg": "كيلو", "piece": "حبة"}
@@ -166,30 +150,29 @@ class MenuRAG:
         docs: list[Doc] = []
         for it in items:
             k = per_item.get(it.item_id, {})
-            allergens = [ALLERGEN_AR.get(a, a) for a in it.contains_allergens]
             cat_ar = CATEGORY_AR.get(it.category, it.category)
             unit_noun = UNIT_NOUN_AR.get(it.unit, it.unit)
             serves = k.get("serves")
+            desc_ar = k.get("description_ar") or getattr(it, "description_ar", "")
             parts = [
                 f"{it.name_ar} ({it.name_en})",
                 f"السعر {it.price_jod:.2f} د.أ {UNIT_AR.get(it.unit, it.unit)} (يُباع بال{unit_noun})",
                 f"الفئة: {cat_ar}",
             ]
-            if k.get("description_ar"):
-                parts.append(k["description_ar"])
+            if desc_ar:
+                parts.append(desc_ar)
             if serves:
                 parts.append(f"تكفي حوالي {serves} شخص")
             parts.append("تحضير حوالي " + _hours_ar(it.prep_hours))
             if it.is_custom_cake:
                 parts.append("يمكن الكتابة عليها")
-            parts.append("حساسية معلنة: " + ("، ".join(allergens) if allergens else "لا يوجد"))
             tags = k.get("tags", [])
             toks: list[str] = []
             toks += tokenize(it.name_ar) * 3
             toks += tokenize(it.name_en) * 2
             toks += tokenize(" ".join(it.aliases)) * 2
-            toks += tokenize(cat_ar) + tokenize(" ".join(tags)) + tokenize(k.get("description_ar", ""))
-            toks += tokenize(" ".join(allergens)) + tokenize(unit_noun)
+            toks += tokenize(cat_ar) + tokenize(" ".join(tags)) + tokenize(desc_ar)
+            toks += tokenize(unit_noun)
             phrases = [p for s in (it.name_ar, it.name_en, *it.aliases) if (p := normalize_arabic(s))]
             docs.append(
                 Doc(

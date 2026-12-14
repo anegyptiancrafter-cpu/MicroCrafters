@@ -193,6 +193,14 @@ def create_app(
         return path.startswith(("/api/dashboard/", "/api/auth/", "/api/cron/"))
 
     @application.middleware("http")
+    async def no_store_api_cache_middleware(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/") or request.url.path == "/health":
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+        return response
+
+    @application.middleware("http")
     async def console_auth_middleware(request: Request, call_next):
         if (
             request.url.path.startswith("/api/")
@@ -287,14 +295,13 @@ def create_app(
             "service": "microcraft",
             "local_fallback": settings.local_fallback,
             "strict_live_ai": settings.strict_live_ai,
-            "system1_backend": settings.system1_backend,
+            "router": "deterministic_intent_router",
+            "catalog_items": len(eng.nodes.menu_matcher.catalog),
             "llm_primary_provider": settings.llm_primary_provider,
             "sandbase_configured": bool((settings.sandbase_api_key or "").strip().strip("<>")),
             "sandbase_model": settings.sandbase_model,
             "coarena_configured": bool((settings.coarena_api_key or "").strip().strip("<>")),
             "coarena_model": settings.coarena_model,
-            "planner_mode": eng.nodes.last_planner_mode,
-            "tool_count": len(eng.nodes.tool_registry.list_specs()),
             "telegram_configured": tg_configured,
             "telegram_mode": settings.telegram_mode,
             "telegram_backend": "live" if tg_configured else "mirror",

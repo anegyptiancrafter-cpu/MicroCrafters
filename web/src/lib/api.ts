@@ -23,7 +23,7 @@ async function request<T>(path: string, init: RequestInit = {}, auth = true): Pr
   if (auth && token) headers.set('Authorization', `Bearer ${token}`);
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers });
+    res = await fetch(path, { cache: 'no-store', ...init, headers });
   } catch {
     throw new ApiError(0, 'network');
   }

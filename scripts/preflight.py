@@ -207,7 +207,7 @@ def run_preflight(*, skip_network: bool = False, require_live: bool = False) -> 
         }
         gemini_probe = {
             "status": "CONFIGURED_SKIPPED" if gemini_key else "NOT_CONFIGURED",
-            "working_model": settings.gemini_planner_model if gemini_key else None,
+            "working_model": settings.gemini_primary_model if gemini_key else None,
             "detail": "--skip-network used",
         }
         tg_probe = {
@@ -217,7 +217,7 @@ def run_preflight(*, skip_network: bool = False, require_live: bool = False) -> 
         }
     else:
         coarena_probe = _probe_coarena(coarena_key, settings.coarena_base_url, settings.coarena_model_chain)
-        gemini_probe = _probe_gemini(gemini_key, settings.gemini_planner_chain)
+        gemini_probe = _probe_gemini(gemini_key, settings.gemini_model_chain)
         tg_probe = _probe_telegram(tg_token, settings.telegram_mode)
 
     langfuse_probe = _probe_langfuse(settings, skip_network=skip_network)
@@ -226,7 +226,7 @@ def run_preflight(*, skip_network: bool = False, require_live: bool = False) -> 
     primary_model = (
         coarena_probe.get("working_model") or settings.coarena_model
         if coarena_key
-        else (gemini_probe.get("working_model") or settings.gemini_planner_model)
+        else (gemini_probe.get("working_model") or settings.gemini_primary_model)
     )
 
     report = {
@@ -243,9 +243,9 @@ def run_preflight(*, skip_network: bool = False, require_live: bool = False) -> 
             "WHATSAPP_ACCESS_TOKEN": "PRESENT (redacted)" if wa_live else "MISSING",
         },
         "backends": {
-            "planner_llm": primary_probe["status"],
-            "planner_model": primary_model,
-            "planner_detail": primary_probe.get("detail"),
+            "llm_primary": primary_probe["status"],
+            "llm_model": primary_model,
+            "llm_detail": primary_probe.get("detail"),
             "coarena_primary": coarena_probe["status"],
             "coarena_model": settings.coarena_model,
             "telegram_primary": tg_probe["status"],
@@ -253,7 +253,7 @@ def run_preflight(*, skip_network: bool = False, require_live: bool = False) -> 
             "telegram_bot": tg_probe.get("bot_username"),
             "telegram_detail": tg_probe.get("detail"),
             "stt_scribe_v2": "LIVE" if eleven_key else ("GEMINI_AUDIO_OR_FALLBACK" if gemini_key else "MIRROR/LOCAL"),
-            "system1_triage": settings.system1_backend,
+            "intent_router": "deterministic_intent_router",
             "orders_sheets": "LIVE (Google Sheets)" if sheets_live else "MIRROR (SQLite mirror)",
             "oven_calendar": "LIVE (Google Calendar)" if sa_exists else "MIRROR (SQLite mirror)",
             "arabic_pdf_invoice": "LIVE (local ReportLab/PyMuPDF + SHA-256)",

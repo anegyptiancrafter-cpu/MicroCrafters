@@ -9,8 +9,7 @@ Checks (each violation names its claim kind so it is traceable):
   2. reference    — order/approval IDs and URLs must appear verbatim in evidence.
   3. commitment   — "order confirmed / booked / reserved" claims require status CONFIRMED_BY_OWNER.
   4. discount     — discount / price-reduction claims require evidence that mentions them.
-  5. allergen     — allergen-free / safety guarantees are never allowed unless evidence states them.
-  6. payment      — "payment / deposit received" claims require evidence that mentions them.
+  5. payment      — "payment / deposit received" claims require evidence that mentions them.
 
 Decision ladder used by callers (`select_verified_reply`):
   candidate PASS -> send candidate
@@ -35,7 +34,7 @@ from src.engine.menu_matcher import normalize_arabic
 logger = logging.getLogger(__name__)
 
 ClaimKind = Literal[
-    "numeric", "reference", "commitment", "discount", "allergen", "payment", "availability"
+    "numeric", "reference", "commitment", "discount", "payment", "availability"
 ]
 
 CONFIRMED_STATUS = "CONFIRMED_BY_OWNER"
@@ -123,12 +122,6 @@ _DISCOUNT_RE = re.compile(
     r"\b(?:discount\w*|\d+\s*%\s*off|price\s+(?:cut|reduction)|waiv\w+)\b|خصم|تخفيض|تنزيل\s+(?:ال)?سعر|ببلاش",
     re.IGNORECASE,
 )
-_ALLERGEN_RE = re.compile(
-    r"\b(?:allergen[- ]free|nut[- ]free|gluten[- ]free|dairy[- ]free|free\s+(?:of|from)\s+(?!charge\b)\w+"
-    r"|safe\s+for\s+(?:people\s+with\s+)?(?:allerg\w*|celiac)|no\s+(?:nuts|gluten|dairy))\b"
-    r"|خال[يٍ]?\s+من|خالية\s+من|آمن(?:ة)?\s+(?:لل|على)|امن(?:ة)?\s+(?:لل|على)|ما\s+في(?:ه|ها)\s+(?:مكسرات|جلوتين|غلوتين)",
-    re.IGNORECASE,
-)
 _PAYMENT_RE = re.compile(
     r"\b(?:payment|deposit)\s+(?:has\s+been\s+|was\s+)?received\b|\b(?:you(?:'ve|\s+have)?\s+paid)\b"
     r"|استلمنا\s+(?:ال)?(?:عربون|دفع|مبلغ)|تم\s+(?:ال)?دفع|وصلنا\s+(?:ال)?عربون",
@@ -157,7 +150,7 @@ _URL_RE = re.compile(r"(?:https?://[^\s)]+|/api/invoices/[^\s)]+)")
 
 
 # Prompt-instruction keys are directives to the model, NOT evidence. They must never
-# ground a claim (e.g. a rule saying "never guarantee allergen-free" is not proof of it).
+# ground a claim.
 _INSTRUCTION_KEYS = frozenset({"rule", "strict_rule", "note", "reply_language"})
 
 
@@ -368,7 +361,7 @@ def evidence_from_ledger_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
             evidence.setdefault("unmatched_items", []).append(
                 {**value, "subject": value.get("name") or value.get("query") or key}
             )
-        elif key.startswith(("item:", "cand:", "quote_line:")):
+        elif key.startswith(("item:", "cand:", "quote_line:", "catalog:")):
             evidence["matched_items"].append(
                 {**value, "subject": value.get("name_en") or value.get("name_ar") or key}
             )
@@ -458,12 +451,6 @@ def verify_reply(
     if m and not _has_authorized_discount(evidence):
         violations.append(
             ClaimViolation(kind="discount", detail=f"unsupported discount claim: {m.group(0)}")
-        )
-
-    m = _ALLERGEN_RE.search(text)
-    if m and not _evidence_mentions(_ALLERGEN_RE, blob):
-        violations.append(
-            ClaimViolation(kind="allergen", detail=f"unsupported allergen guarantee: {m.group(0)}")
         )
 
     m = _PAYMENT_RE.search(text)

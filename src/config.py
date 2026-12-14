@@ -48,15 +48,7 @@ class Settings(BaseSettings):
     recipes_bom_path: str = Field(default="data/recipes_bom.json")
     delivery_zones_path: str = Field(default="data/delivery_zones.json")
 
-    # Tier 1: System 1
-    system1_backend: str = Field(default="auto")
-    laya_model_id: str = Field(default="convaiinnovations/laya")
-    laya_device: str = Field(default="cpu")
-    laya_alpha: float = Field(default=0.10)
-    openjev_api_url: str = Field(default="https://api.codiv.ai/v1/systemone")
-    openjev_api_key: str = Field(default="")
-
-    # Tier 3: STT
+    # Speech-to-Text (STT)
     stt_primary_provider: str = Field(default="elevenlabs")
     elevenlabs_api_key: str = Field(default="")
     elevenlabs_scribe_model: str = Field(default="scribe_v2")
@@ -65,13 +57,11 @@ class Settings(BaseSettings):
     whisper_model_size: str = Field(default="base")
     stt_min_confidence: float = Field(default=0.55)
 
-    # Tier 3: System 2 LLM & Agent Planner
+    # LLM Extraction & Conversational Replies
     gemini_api_key: str = Field(default="")
     gemini_primary_model: str = Field(default="gemini-3.5-flash-lite")
     gemini_fallback_model: str = Field(default="gemini-3.8-flash")
-    gemini_planner_model: str = Field(default="gemini-3.5-flash-lite")
     gemini_fallback_models: str = Field(default="gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash")
-    openjev_model: str = Field(default="openjev-latest")
 
     # Primary LLM provider chain:
     # Sandbase (DeepSeek V4.1 Flash) -> Coarena (DeepSeek V4.1 Flash 1017)
@@ -283,14 +273,6 @@ class Settings(BaseSettings):
             dict.fromkeys([self.gemini_primary_model, self.gemini_fallback_model, *extras])
         )
 
-    @property
-    def gemini_planner_chain(self) -> list[str]:
-        """Ordered deduplicated list of configured Gemini planner models + fallbacks."""
-        extras = [m.strip() for m in self.gemini_fallback_models.split(",") if m.strip()]
-        return list(
-            dict.fromkeys([self.gemini_planner_model, self.gemini_primary_model, self.gemini_fallback_model, *extras])
-        )
-
     def ensure_runtime_dirs(self) -> None:
         """Create runtime directories and select the database backend."""
         from src.sqlite_utils import configure_database
@@ -311,9 +293,46 @@ _ACTIVE_SETTINGS: Settings | None = None
 
 
 def set_active_settings(settings: Settings | None) -> None:
-    """Override active runtime settings (useful for isolated tests & multi-instance runners)."""
+    """Override active runtime settings and clear stale backend caches."""
     global _ACTIVE_SETTINGS
     _ACTIVE_SETTINGS = settings
+    clear_runtime_caches()
+
+
+def clear_runtime_caches() -> None:
+    """Invalidate process-wide MCP backend, tenancy, and invoice caches."""
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        from src.mcp_servers import (
+            calendar_server,
+            invoice_server,
+            sheets_server,
+            telegram_server,
+            whatsapp_server,
+        )
+
+        for mod in (
+            sheets_server,
+            calendar_server,
+            invoice_server,
+            telegram_server,
+            whatsapp_server,
+        ):
+            cache = getattr(mod, "_BACKEND_CACHE", None)
+            if isinstance(cache, dict):
+                cache.clear()
+        ready_inv = getattr(invoice_server, "_INVOICE_TABLE_READY", None)
+        if isinstance(ready_inv, set):
+            ready_inv.clear()
+    with contextlib.suppress(Exception):
+        from src.tenancy import clear_tenant_cache
+
+        clear_tenant_cache()
+    with contextlib.suppress(Exception):
+        from src.llm.providers import clear_llm_auth_cache
+
+        clear_llm_auth_cache()
 
 
 @lru_cache(maxsize=1)

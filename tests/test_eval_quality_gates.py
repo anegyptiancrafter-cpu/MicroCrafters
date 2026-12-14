@@ -9,7 +9,6 @@ from evals.run_eval import _percent, _quality_gates, _unique_case_count
 
 def _metrics(**overrides: object) -> dict[str, object]:
     metrics: dict[str, object] = {
-        "allergy_fn": 0,
         "unauthorized_writes": 0,
         "invariant_checks": 10,
         "invariant_passes": 10,
@@ -37,7 +36,6 @@ def test_duplicate_utterances_are_counted_once_and_conflicting_labels_rejected()
         "text_ar": "قديش التوصيل لعبدون؟",
         "expected_intent": "price_or_delivery_inquiry",
         "expected_route": "FAST_INQUIRY",
-        "expected_allergy_flag": False,
         "expected_owner_escalation": False,
         "expected_self_correction": False,
         "expected_items": [],

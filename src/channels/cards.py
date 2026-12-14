@@ -106,8 +106,6 @@ def render_telegram_approval_card_html(card: OwnerApprovalCard) -> str:
     footer = f"<b>معرّف الاعتماد:</b> <code>{html.escape(card.approval_id)}</code>"
 
     banners: list[str] = []
-    if card.allergy_banner:
-        banners.append(f"🚨 <b>تنبيه حساسية:</b> {html.escape(card.allergy_banner)}")
     if card.security_banner:
         banners.append(f"🛡️ <b>تنبيه أمان:</b> {html.escape(card.security_banner)}")
     if card.existing_order_id:

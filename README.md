@@ -25,12 +25,12 @@ The diagram is a scalable SVG image. Open it directly for a zoomable view: [`doc
 ### Workflow at a glance
 
 1. **Ingress:** Telegram, WhatsApp, the FastAPI workbench, and local tools enter the same channel/workflow layer. Audio is transcribed when needed.
-2. **Triage:** System 1 classifies intent and applies hard routing policy for allergies, cancellations, complaints, owner operations, and out-of-scope messages.
-3. **Route:** simple menu/delivery questions use read-only tools; greetings and unrelated messages receive a short reply; orders continue through the draft workflow; owner operations and safety issues are prepared for owner review.
+2. **Route:** a fast, single-pass deterministic intent router (`src/routing/intent_router.py`) classifies messages into read-only inquiries, chitchat, customer orders, owner operations, or owner escalations (cancellations/complaints).
+3. **Curated menu & inquiries:** simple menu/delivery questions and `/menu` use live read-only catalog lookup (3 sections × 4 signature dishes = 12 items) and local BM25 Menu RAG; greetings and unrelated messages receive a short reply.
 4. **Build the customer draft:** extraction merges new information with the active draft. A deterministic slot gate asks for one missing field at a time. The customer sees a deterministic summary and can confirm or edit it.
-5. **Plan and validate:** after customer confirmation, the planner proposes a tool plan. Phase-scoped permissions, plan validation, deterministic calculations, guard chains, and the fact ledger check it before approval.
-6. **Owner approval:** an idempotent approval card is delivered and LangGraph durably pauses at `interrupt()`. Edits are recomputed; rejection ends the path; approval proceeds to commit checks.
-7. **Commit and verify:** a dry run and guards run before idempotent MCP effects. The workflow reads results back, records the audit trail, and returns a final response.
+5. **Deterministic quote & checks:** after customer confirmation, trusted Python calculates exact catalog prices, deposits, recipe BOM inventory, and oven-slot capacity, recording every verified number in `fact_ledger` before approval.
+6. **Owner approval:** an idempotent approval card is delivered and LangGraph durably pauses at `interrupt()`. Edits are recomputed deterministically; rejection ends the path; approval proceeds to commit checks.
+7. **Commit and verify:** a dry run and guards run before idempotent MCP effects. The workflow reads results back, records the SHA-256 audit trail, and returns a final response.
 
 ## Runtime routes
 
@@ -40,14 +40,15 @@ The diagram is a scalable SVG image. Open it directly for a zoomable view: [`doc
 | `CHITCHAT` | Concise greeting or out-of-scope response. | None |
 | Order workflow | Extract/merge draft, fill required slots, show the customer echo, then plan and validate a confirmed order. | Only after owner approval |
 | `OWNER_OPS` | Aggregate owner operations such as confirmed orders and procurement needs into an approval card. | Only after owner approval |
-| `OWNER_ESCALATE` | Escalate allergy and other safety-sensitive requests, cancellations, and complaints for human review. | No automatic customer-order write |
+| `OWNER_ESCALATE` | Escalate cancellations, complaints, and watchdog timeouts for human review. | No automatic customer-order write |
 
 ## Safety and reliability boundaries
 
-- **No planner write access:** the planner sees phase-scoped read/compute tools; write tools are executed only by the trusted executor after approval.
-- **Deterministic business facts:** menu prices, totals/deposits, BOM requirements, and oven-slot checks come from Python business logic and configured data, not free-form model text.
-- **Grounding and guardrails:** plan validation, precondition guards, numeric grounding, and `fact_ledger` checks reject unsupported or inconsistent operations.
-- **Durable HITL:** LangGraph checkpoints use SQLite; the approval dispatch/decision split, idempotency keys, and ledger claims protect retries and replay.
+- **Zero LLM write authority:** language models interpret and draft replies only; external writes are executed solely by the trusted executor (`src/agent/executor.py`) after explicit owner approval.
+- **Deterministic business facts:** menu prices, totals/deposits, BOM requirements, and oven-slot checks come from Python business logic and live-refreshed catalog data, not free-form model text.
+- **Grounding and guardrails:** prompt-injection filtering, numeric grounding, `fact_ledger` checks, and the independent response verifier reject unsupported claims or unauthorized discounts.
+- **Durable HITL & clean `/reset`:** LangGraph checkpoints use SQLite/Postgres; the approval dispatch/decision split, idempotency keys, and ledger claims protect retries and replay, while `/reset` cleanly purges thread checkpoints, writes, and pending edits without breaking the SHA-256 audit chain.
+- **Cache hygiene:** file-backed catalog/BOM/RAG caches invalidate automatically on `mtime + size` changes, backend caches key on active DB/credentials/transport, and dynamic API routes return `Cache-Control: no-store`.
 - **Verification:** writes are read back where supported; the audit ledger records a hash chain. A dry-run and pause/authorization checks precede side effects.
 - **Degraded-mode support:** integrations and model providers are configurable, with local mirrors and deterministic fallbacks for offline development and tests.
 
@@ -82,7 +83,7 @@ Open [http://localhost:8000/console](http://localhost:8000/console). The health/
 
 The default settings enable local fallback behavior. To use live integrations, create a private `.env` file in the repository root and set only the credentials and configuration you need. **Never commit `.env`, API keys, service-account JSON, or real customer data.** Relevant settings include:
 
-- **Models / speech:** `LLM_PRIMARY_PROVIDER`, `SANDBASE_API_KEY`, `COARENA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `OPENAI_API_KEY`, `OPENJEV_API_KEY`.
+- **Models / speech:** `LLM_PRIMARY_PROVIDER`, `SANDBASE_API_KEY`, `COARENA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `ELEVENLABS_API_KEY`, `OPENAI_API_KEY`.
 - **Messaging:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MODE`, `OWNER_TELEGRAM_CHAT_ID`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`.
 - **Google integrations:** `GOOGLE_SERVICE_ACCOUNT_JSON`, `GOOGLE_SHEETS_SPREADSHEET_ID`, `GOOGLE_CALENDAR_ID`.
 - **Runtime / security:** `APP_HOST`, `APP_PORT`, `APP_ENV`, `LOCAL_FALLBACK`, `STRICT_LIVE_AI`, `SQLITE_DB_PATH`, `CHECKPOINT_DB_PATH`, `CONSOLE_AUTH_TOKEN`.
@@ -105,9 +106,8 @@ python scripts/secret_scan.py
 python scripts/pii_guard.py
 python scripts/preflight.py --skip-network
 
-# Deterministic evaluation suites
+# Deterministic evaluation suite
 python evals/run_eval.py
-python evals/run_agent_eval.py --mode scripted
 
 # Optional 16-scenario plane; --no-judge avoids the live Gemini judge
 python evals/run_deepeval.py --no-judge
@@ -123,10 +123,10 @@ See [`docs/EVALUATION.md`](docs/EVALUATION.md) for metric definitions and releas
 contracts/                 Typed API, workflow, and tool schemas
 src/api/                   FastAPI app, console, webhooks, health and trace APIs
 src/channels/              Telegram / WhatsApp adapters and shared inbound handling
-src/graph/                 LangGraph state machine and workflow nodes
-src/system1/               Intent triage, calibration, routing and safety policy
+src/graph/                 LangGraph state machine, order flow, and HITL nodes
+src/routing/               Fast single-pass deterministic intent router
 src/system2/               Extraction, response generation and grounding verification
-src/agent/                 Planner, phase permissions, guards, tools and trusted executor
+src/agent/                 Trusted executor, numeric grounding, memory, and SSE tracing
 src/engine/                Menu matching, deterministic pricing, inventory and scheduling
 src/mcp_servers/           Messaging, Sheets, Calendar and invoice integrations/mirrors
 src/audit/                 SQLite audit and effect ledger
