@@ -6,6 +6,7 @@ import asyncio
 import html
 import logging
 import uuid
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from contracts.mcp_contracts import (
@@ -152,6 +153,16 @@ async def _resume_hitl_decision_locked(
             res = await engine.resume_hitl(thread_id=rec["thread_id"], decision=decision)
             return True, res
 
+    # A claim whose process died mid-execution (serverless timeout) would hide the order
+    # forever. Effects are idempotent, so release a stale claim and run the decision again.
+    if (
+        decision.action in {"approve", "edit"}
+        and str(rec.get("decision_status") or "").startswith("claiming:")
+        and any(r.get("run_id") == rec["run_id"] for r in ledger.list_stale_claims())
+    ):
+        ledger.release_hitl_claim(rec["run_id"])
+        rec["decision_status"] = "pending"
+
     if decision.action == "edit" and decision.recompute_only:
         if rec.get("decision_status") != "pending":
             return False, {
@@ -174,7 +185,11 @@ async def _resume_hitl_decision_locked(
 
     claimed, current_rec = ledger.try_claim_hitl_decision(
         rec["run_id"],
-        {"action": f"claiming:{decision.action}", "decided_by": decision.decided_by},
+        {
+            "action": f"claiming:{decision.action}",
+            "decided_by": decision.decided_by,
+            "claimed_at": datetime.now(UTC).isoformat(),
+        },
     )
     if not claimed:
         status_now = (current_rec or rec).get("decision_status", "decided")

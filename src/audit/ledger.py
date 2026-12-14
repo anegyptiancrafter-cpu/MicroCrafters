@@ -559,6 +559,26 @@ class AuditLedger:
             ).fetchall()
         return [self._row_to_dispatch_dict(r) for r in rows]
 
+    def list_stale_claims(self, min_age_seconds: float = 90.0) -> list[dict[str, Any]]:
+        """HITL cards claimed (`claiming:*`) but never finished (process died mid-execution)."""
+        with contextlib.closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM hitl_dispatch_guard WHERE decision_status LIKE 'claiming:%' "
+                "ORDER BY dispatched_at DESC"
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        now = datetime.now(UTC)
+        for r in rows:
+            rec = self._row_to_dispatch_dict(r)
+            claimed_at = (rec.get("decision") or {}).get("claimed_at")
+            try:
+                age = (now - datetime.fromisoformat(str(claimed_at))).total_seconds()
+            except (TypeError, ValueError):
+                age = min_age_seconds  # legacy claim without timestamp: treat as stale
+            if age >= min_age_seconds:
+                out.append(rec)
+        return out
+
     def list_due_approval_reminders(
         self, reminder_minutes: int, now: datetime | None = None
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

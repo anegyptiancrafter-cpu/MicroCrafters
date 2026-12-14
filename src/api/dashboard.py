@@ -453,8 +453,11 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
 
     @router.get("/api/dashboard/approvals")
     async def approvals(request: Request, _u: User) -> list[dict[str, Any]]:
-        pending = _engine(request).nodes.ledger.list_pending_approvals()
-        return [adapt_approval(r) for r in pending]
+        ledger = _engine(request).nodes.ledger
+        rows = ledger.list_pending_approvals()
+        # Interrupted approvals (function died mid-execution) reappear so they can be retried.
+        stuck = [{**r, "decision_status": "pending"} for r in ledger.list_stale_claims()]
+        return [adapt_approval(r) for r in [*stuck, *rows]]
 
     @router.post("/api/dashboard/approvals/{approval_id}/decision")
     async def decide(

@@ -95,3 +95,65 @@ async def test_telegram_transport_errors_are_retried(tmp_path: Path) -> None:
     backend = TelegramBackend(_tg_settings(tmp_path), transport=httpx.MockTransport(handler))
     res = await backend.api_call("sendMessage", json_payload={"chat_id": "1", "text": "x"})
     assert res["message_id"] == 7 and attempts["n"] == 3
+
+
+def test_stale_claimed_approval_reappears_and_can_be_retried(tmp_path: Path) -> None:
+    """A decision whose process died mid-execution must not vanish: it is retried."""
+    from datetime import UTC, datetime, timedelta
+
+    from src.tenancy import tenant_scope
+
+    seq = 100
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seq
+        seq += 1
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": seq}})
+
+    app = create_app(_tg_settings(tmp_path), telegram_transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/auth/signup",
+            json={"bakery_name": "مخبز", "owner_name": "owner", "email": "s@example.com", "password": "correct-horse-1"},
+        )
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        tenant = tenant_for_user(r.json()["user"]["user_id"])
+
+        def send(uid: int, text: str) -> dict[str, Any]:
+            return client.post(
+                "/webhook/telegram",
+                headers=HDR,
+                json={
+                    "update_id": uid,
+                    "message": {
+                        "message_id": uid,
+                        "chat": {"id": 5550002, "type": "private"},
+                        "from": {"id": 5550002, "first_name": "Cust"},
+                        "text": text,
+                    },
+                },
+            ).json()["result"]
+
+        send(3000, f"/start {tenant}")
+        send(3001, "بدي صينية كنافة لبكرا العصر استلام من المطبخ اسمي سيف")
+        card = send(3002, "تأكيد")["approval_card"]
+        aid = card["approval_id"]
+
+        ledger = app.state.engine.nodes.ledger
+        with tenant_scope(tenant):
+            old = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+            ok, _ = ledger.try_claim_hitl_decision(
+                aid, {"action": "claiming:approve", "decided_by": "t", "claimed_at": old}
+            )
+            assert ok
+        # Disappeared from pending, but the stale claim is surfaced again.
+        listed = client.get("/api/dashboard/approvals", headers=headers).json()
+        assert [a["approval_id"] for a in listed] == [aid]
+        assert listed[0]["status"] == "pending"
+        dec = client.post(
+            f"/api/dashboard/approvals/{aid}/decision", headers=headers, json={"action": "approve"}
+        )
+        assert dec.status_code == 200, dec.text
+        orders = client.get("/api/dashboard/orders", headers=headers).json()
+        assert orders and orders[0]["status"] == "confirmed"
+        assert client.get("/api/dashboard/approvals", headers=headers).json() == []
