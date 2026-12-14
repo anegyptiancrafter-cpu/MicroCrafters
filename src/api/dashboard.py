@@ -470,6 +470,17 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             decided_by=f"dashboard:{user['email']}",
             edited_slot_start=payload.slot_start if payload.action == "approve" else None,
         )
+        if payload.action == "reject":
+            # A card left half-claimed by a dead run cannot go through the graph again:
+            # just close it so it stops resurfacing.
+            ledger = _engine(request).nodes.ledger
+            stale = next(
+                (r for r in ledger.list_stale_claims() if r.get("approval_id") == approval_id),
+                None,
+            )
+            if stale is not None:
+                ledger.close_claimed_hitl(stale["run_id"], "rejected:stale")
+                return {"status": "rejected", "approval_id": approval_id}
         if payload.action == "approve":
             # Fail fast (card stays pending) instead of silently consuming the approval
             # when the oven slot is already full at commit time.

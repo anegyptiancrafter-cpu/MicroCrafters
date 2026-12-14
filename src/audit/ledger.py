@@ -559,6 +559,18 @@ class AuditLedger:
             ).fetchall()
         return [self._row_to_dispatch_dict(r) for r in rows]
 
+    def close_claimed_hitl(self, run_id: str, status: str) -> bool:
+        """Finish a card stuck in `claiming:*` without re-running it (rejected/blocked)."""
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            cursor = conn.execute(
+                "UPDATE hitl_dispatch_guard SET decision_status = ? "
+                "WHERE run_id = ? AND decision_status LIKE 'claiming:%'",
+                (status, run_id),
+            )
+            conn.commit()
+            return cursor.rowcount == 1
+
     def list_stale_claims(self, min_age_seconds: float = 90.0) -> list[dict[str, Any]]:
         """HITL cards claimed (`claiming:*`) but never finished (process died mid-execution)."""
         with contextlib.closing(self._connect()) as conn:

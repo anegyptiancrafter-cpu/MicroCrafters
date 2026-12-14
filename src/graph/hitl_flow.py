@@ -741,6 +741,8 @@ async def run_execute_approved_writes(
             actor="dry_run_executor",
             payload=dry_run.model_dump(),
         )
+        # Terminal: the claim must not look "stuck" and resurface as a pending card forever.
+        nodes.ledger.close_claimed_hitl(card.run_id, "blocked:dry_run")
         if card.channel == "telegram":
             blocked_chat = resolve_telegram_customer_chat_id(nodes, state, card)
             if blocked_chat:
