@@ -378,6 +378,10 @@ class TelegramAdapter:
         )
         res = await handle_inbound(inbound, self.engine, registry=registry)
         reply_text = str(res.get("customer_reply") or "").strip()
+        heard = str(((res.get("stt_result") or {}).get("transcript")) or "").strip()
+        if reply_text and heard and res.get("execution_path") != "LOW_CONFIDENCE_STT":
+            # Show what was understood from the voice note so the customer can spot a misheard word.
+            reply_text = f"🎙️ سمعتك: «{heard[:200]}»\n\n{reply_text}"
         if reply_text:
             await self.send_text(chat_id, reply_text, thread_id=thread_id)
         return res

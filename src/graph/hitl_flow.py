@@ -395,7 +395,9 @@ async def run_recompute_hitl_patch(
             f"الأصناف: {items_summary}\n"
             f"التسليم: {zone_obj.name_ar if zone_obj else delivery_mode}\n"
             f"الموعد: {oven_slot.requested_slot_start}\n"
-            f"الإجمالي: {pricing.total_jod:.2f} د.أ | العربون: {pricing.deposit_required_jod:.2f} د.أ\n"
+            f"الإجمالي: {pricing.total_jod:.2f} د.أ"
+            + (f" | العربون: {pricing.deposit_required_jod:.2f} د.أ" if pricing.deposit_required_jod > 0 else "")
+            + "\n"
             f"تعديل المالك: {decision.edited_notes or instr}"
         )
 

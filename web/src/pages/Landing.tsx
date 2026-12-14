@@ -305,9 +305,7 @@ export default function Landing() {
                     </div>
                   </div>
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-                    <span className="rounded-md bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-700 tabular">
-                      {t('bento.dep')}: 10.00 {cur}
-                    </span>
+                    <span aria-hidden />
                     <div className="flex items-baseline gap-2">
                       <span className="text-xs text-muted">{t('bento.tot')}</span>
                       <span className="text-lg font-bold text-ink tabular">33.50 {cur}</span>

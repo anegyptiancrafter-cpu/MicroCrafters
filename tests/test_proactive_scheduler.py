@@ -92,7 +92,9 @@ async def test_daily_owner_digest_amman_0730_and_idempotency(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_deposit_followup_2h_delay_hitl_and_approval(tmp_path: Path) -> None:
+async def test_deposit_followup_2h_delay_hitl_and_approval(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr("src.engine.pricing.DEPOSIT_ENABLED", True)
+    monkeypatch.setattr("src.engine.pricing.DEPOSIT_RATE", 0.30)
     settings = _c_settings(tmp_path)
     engine = MicroCraftWorkflowEngine(settings)
     await engine.startup()

@@ -1167,12 +1167,14 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             f"التسليم: {resolved_zone.name_ar if resolved_zone else merged_delivery_mode}{addr_line}\n"
             f"الموعد: {oven_slot.requested_slot_start} ({slot_status})\n"
             f"المخزون: {inv_status}\n"
-            f"الإجمالي: {pricing.total_jod:.2f} د.أ | العربون: {pricing.deposit_required_jod:.2f} د.أ"
-            f"{cancel_section}"
+            f"الإجمالي: {pricing.total_jod:.2f} د.أ"
+            + (f" | العربون: {pricing.deposit_required_jod:.2f} د.أ" if pricing.deposit_required_jod > 0 else "")
+            + f"{cancel_section}"
         )
         summary_en = (
             f"{items_summary} | Total: {pricing.total_jod:.2f} JOD | "
-            f"Deposit: {pricing.deposit_required_jod:.2f} JOD | Slot OK: {oven_slot.available}"
+            + (f"Deposit: {pricing.deposit_required_jod:.2f} JOD | " if pricing.deposit_required_jod > 0 else "")
+            + f"Slot OK: {oven_slot.available}"
         )
         chosen_t = (
             oven_slot.requested_slot_start[11:16]

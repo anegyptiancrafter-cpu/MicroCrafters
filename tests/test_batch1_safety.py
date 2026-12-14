@@ -74,7 +74,9 @@ def test_clock_hour_is_never_used_as_item_quantity(tmp_path: Path) -> None:
     assert res.requested_date_raw == "بكرا"
 
 
-def test_jod_three_decimal_precision_and_half_up_deposit() -> None:
+def test_jod_three_decimal_precision_and_half_up_deposit(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr("src.engine.pricing.DEPOSIT_ENABLED", True)
+    monkeypatch.setattr("src.engine.pricing.DEPOSIT_RATE", 0.30)
     assert PricingEngine.round_to_half_jod(8.25) == 8.5
     assert PricingEngine.round_to_half_jod(2.25) == 2.5
 
