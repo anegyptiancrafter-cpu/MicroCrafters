@@ -89,7 +89,7 @@ def test_order_through_dashboard_chat_then_approve(tmp_path: Path) -> None:
         card = t2["approval_card"]
         assert card and card["card_type"] == "order"
         assert card["lines"][0]["item_id"] == "KUNAFA-NABULSI-TRAY"
-        assert card["pricing"]["total_jod"] == 30.0 and card["pricing"]["deposit_required_jod"] == 9.0
+        assert card["pricing"]["total_jod"] == 30.0 and card["pricing"]["deposit_required_jod"] == 0.0
         assert card["inventory"]["sufficient"] is True and card["oven_slot"]["available"] is True
 
         pending = client.get("/api/dashboard/approvals", headers=headers).json()

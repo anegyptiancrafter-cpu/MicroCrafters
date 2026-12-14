@@ -206,7 +206,10 @@ class InvoiceBackend:
         c.setFont(font_name, 11)
         c.drawRightString(margin_x + 238, y - 60, shape_ar(f"الإجمالي النهائي: {p.total_jod:.2f} دينار"))
         c.setFillColor(colors.HexColor("#1B5E20"))
-        c.drawRightString(margin_x + 238, y - 80, shape_ar(f"العربون المطلوب: {p.deposit_required_jod:.2f} دينار"))
+        if p.deposit_required_jod > 0:
+            c.drawRightString(
+                margin_x + 238, y - 80, shape_ar(f"العربون المطلوب: {p.deposit_required_jod:.2f} دينار")
+            )
         c.setFillColor(colors.HexColor("#2C1E16"))
         c.drawRightString(
             margin_x + 238,

@@ -169,6 +169,8 @@ _INQUIRY_MARKERS = tuple(
             *(normalize_arabic(m) for m in _INQUIRY_MARKERS),
             "مينيو",
             "المينيو",
+            "مينو",
+            "المينو",
             "قايمه",
             "كاتالوج",
             "وش عندكم",

@@ -42,7 +42,9 @@ def test_arabic_normalization_and_menu_matching() -> None:
     assert zone is not None and zone.zone_id == "ABDOUN" and zone.fee_jod == 3.5
 
 
-def test_pricing_and_deposit_tier_math() -> None:
+def test_pricing_and_deposit_tier_math(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr("src.engine.pricing.DEPOSIT_ENABLED", True)
+    monkeypatch.setattr("src.engine.pricing.DEPOSIT_RATE", 0.30)
     matcher = MenuMatcher.from_files(
         PROJECT_ROOT / "data" / "menu_catalog.json",
         PROJECT_ROOT / "data" / "delivery_zones.json",
@@ -189,3 +191,17 @@ def test_audit_ledger_sha256_chain_and_tamper_detection(tmp_path: Path) -> None:
         conn.commit()
     ok2, _, err2 = ledger.verify_chain()
     assert ok2 is False and err2 is not None
+
+
+def test_no_deposit_by_default() -> None:
+    """Deposits are switched off: even a big custom cake order needs no advance payment."""
+    matcher = MenuMatcher.from_files(
+        PROJECT_ROOT / "data" / "menu_catalog.json",
+        PROJECT_ROOT / "data" / "delivery_zones.json",
+    )
+    cake = matcher.match_item(ExtractedItem(raw_name="كيكة شوكو", quantity=3, servings=20))
+    assert cake is not None
+    pricing = PricingEngine.calculate([cake], delivery_mode="pickup", zone=None)
+    assert pricing.total_jod >= 25
+    assert pricing.deposit_required_jod == 0.0
+    assert pricing.remaining_on_delivery_jod == pricing.total_jod

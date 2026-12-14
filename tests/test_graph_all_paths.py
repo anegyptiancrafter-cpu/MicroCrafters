@@ -84,7 +84,7 @@ async def test_path2_canonical_voice_clarification_then_approve(tmp_path: Path) 
         )
         assert t2_confirm["interrupted"] is True
         assert t2_confirm["pricing"]["total_jod"] == 35.5
-        assert t2_confirm["pricing"]["deposit_required_jod"] == 10.5
+        assert t2_confirm["pricing"]["deposit_required_jod"] == 0.0
         assert t2_confirm["matched_lines"][0]["custom_inscription"] == "عيد ميلاد سعيد يا لين"
 
         # Turn 3: Owner approves -> writes executed

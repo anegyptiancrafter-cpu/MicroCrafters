@@ -70,6 +70,13 @@ def _file_sig(path: Path) -> tuple[int, int]:
         return (0, 0)
 
 
+# Words that carry no item/zone meaning; if a question has nothing else it is a menu request.
+_GENERIC_MENU_WORDS = frozenset(
+    ["ممكن", "تفيدني", "وريني", "اوريني", "ورني", "اعرض", "اعرضلي", "عرض", "اللي", "الي", "عندكم", "عندكو", "لو", "سمحت", "سمحتي", "شو", "ايش", "ايه", "وش", "هل", "بتعملوا", "بتبيعوا", "الاصناف", "اصناف", "حلويات", "الحلويات", "اشياء", "حاجات", "حاجه", "حلوه", "حلو", "يا", "جماعه", "اشوف", "بدي", "عايز", "عاوز", "ابغى", "ابي", "طيب", "فيه", "في", "كل", "عن", "لنا", "لي", "مرحبا", "اهلا", "السلام", "عليكم", "موجود", "الموجود", "متوفر"]
+)
+_MENU_NOUN_WORDS = frozenset(["المنيو", "منيو", "مينيو", "المينيو", "القايمه", "قايمه", "كاتالوج"])
+
+
 class MicroCraftNodes:
     """Container binding deterministic engines, fast router, LLM services, ledger, and FastMCP gateway."""
 
@@ -774,6 +781,23 @@ class MicroCraftNodes:
         knowledge = rag.knowledge_for(rag_result, [i.item_id for i in matched_items])
         if matched_zones:
             knowledge.pop("not_on_menu", None)
+        # A vague question that names no item or zone (typical of voice transcripts: "show me what
+        # you have") gets the real menu instead of a generic free-text reply.
+        leftover = [
+            tok
+            for tok in (t.strip("؟?!.,،:;") for t in norm_q.split())
+            if len(tok) >= 3 and tok not in _GENERIC_MENU_WORDS and tok not in _MENU_NOUN_WORDS
+        ]
+        show_menu_fallback = (
+            not matched_items
+            and not matched_zones
+            and not leftover
+            and "توصيل" not in norm_q
+            and "delivery" not in low_q
+            and len(matcher.catalog) > 0
+        )
+        if show_menu_fallback:
+            matched_items = matcher.search_menu_for_inquiry("المنيو", top_k=12)
 
         a_hash = stable_args_hash({"query": text})
         fact_rows: list[dict[str, Any]] = [
@@ -825,7 +849,9 @@ class MicroCraftNodes:
         llm_errors: list[dict[str, Any]] = []
         draft_arg = active_draft if active_draft.is_active() else None
         lang = detect_reply_language(text, state.get("chat_history"))
-        is_menu_browse = matcher.is_menu_browse_request(text) and not matched_zones
+        is_menu_browse = (
+            matcher.is_menu_browse_request(text) or show_menu_fallback
+        ) and not matched_zones
 
         if is_menu_browse and matched_items:
             reply = self.s2_responder.format_menu_catalog_reply(

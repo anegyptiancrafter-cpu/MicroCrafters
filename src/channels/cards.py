@@ -54,11 +54,14 @@ def _format_evidence_lines(card: OwnerApprovalCard) -> list[str]:
             f"<b>التوصيل:</b> {p.delivery_fee_jod:.2f} د.أ "
             f"({html.escape(zone_lbl + addr_lbl)})"
         )
-        lines_out.append(
-            f"<b>الإجمالي:</b> <b>{p.total_jod:.2f} د.أ</b> | "
-            f"<b>العربون المطلوب:</b> <b>{p.deposit_required_jod:.2f} د.أ</b> "
-            f"| المتبقي: {p.remaining_on_delivery_jod:.2f} د.أ"
-        )
+        if p.deposit_required_jod > 0:
+            lines_out.append(
+                f"<b>الإجمالي:</b> <b>{p.total_jod:.2f} د.أ</b> | "
+                f"<b>العربون المطلوب:</b> <b>{p.deposit_required_jod:.2f} د.أ</b> "
+                f"| المتبقي: {p.remaining_on_delivery_jod:.2f} د.أ"
+            )
+        else:
+            lines_out.append(f"<b>الإجمالي:</b> <b>{p.total_jod:.2f} د.أ</b>")
         if p.discount_applied_jod > 0:
             lines_out.append(f"<b>خصم معتمد من المالك:</b> {p.discount_applied_jod:.2f} د.أ")
 

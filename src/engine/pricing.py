@@ -5,8 +5,11 @@ from __future__ import annotations
 from contracts.schemas import DeliveryMode, DeliveryZone, MatchedOrderLine, PricingBreakdown
 from src.engine.money import quantize_jod, round_to_half_jod, to_decimal
 
+# Deposits are switched off: orders are confirmed without any advance payment.
+# Flip DEPOSIT_ENABLED (and restore the rate) to bring the 30% rule back.
+DEPOSIT_ENABLED = False
 DEPOSIT_THRESHOLD_JOD = 25.0
-DEPOSIT_RATE = 0.30
+DEPOSIT_RATE = 0.0
 
 
 class PricingEngine:
@@ -46,7 +49,7 @@ class PricingEngine:
         total = float(total_dec)
 
         has_custom_cake = any(line.is_custom_cake for line in lines)
-        if total >= DEPOSIT_THRESHOLD_JOD or has_custom_cake:
+        if DEPOSIT_ENABLED and (total >= DEPOSIT_THRESHOLD_JOD or has_custom_cake):
             raw_deposit = total_dec * to_decimal(DEPOSIT_RATE)
             deposit = round_to_half_jod(raw_deposit)
             if has_custom_cake and total < DEPOSIT_THRESHOLD_JOD:
@@ -60,7 +63,7 @@ class PricingEngine:
                 reason = "30% deposit required for orders >= 25 JOD (rounded to nearest 0.5 JOD)"
         else:
             deposit = 0.0
-            reason = "No advance deposit required (standard order under 25 JOD)"
+            reason = "No advance deposit required"
 
         remaining = float(quantize_jod(max(to_decimal(0), total_dec - to_decimal(deposit))))
         return PricingBreakdown(

@@ -128,10 +128,6 @@ export function PhoneDemo() {
                   <span>{t('demo.cake.pickup')}</span>
                   <span className="tabular">0.00 {cur}</span>
                 </div>
-                <div className="flex justify-between gap-2 text-brand-700">
-                  <span>{t('demo.deposit')}</span>
-                  <span className="font-semibold tabular">9.50 {cur}</span>
-                </div>
                 <div className="flex justify-between gap-2 border-t border-line pt-1.5 font-semibold text-ink">
                   <span>{t('demo.total')}</span>
                   <span className="tabular">32.00 {cur}</span>

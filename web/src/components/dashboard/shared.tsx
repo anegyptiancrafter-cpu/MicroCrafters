@@ -113,7 +113,9 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
       {card.pricing && (
         <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-line pt-4">
           <div className="text-sm text-muted">
-            <p>{t('appr.deposit')}: <span className="font-semibold text-ink tabular">{money(card.pricing.deposit_required_jod, locale)}</span></p>
+            {card.pricing.deposit_required_jod > 0 && (
+              <p>{t('appr.deposit')}: <span className="font-semibold text-ink tabular">{money(card.pricing.deposit_required_jod, locale)}</span></p>
+            )}
             <p>{t('appr.delivery.fee')}: <span className="tabular">{money(card.pricing.delivery_fee_jod, locale)}</span></p>
           </div>
           <div className="text-end">

@@ -191,7 +191,7 @@ def test_scenario_01_exact_failed_transcript_replay(tmp_path: Path) -> None:
         assert d7["pricing"]["subtotal_jod"] == 32.0
         assert d7["pricing"]["delivery_fee_jod"] == 3.5
         assert d7["pricing"]["total_jod"] == 35.5
-        assert d7["pricing"]["deposit_required_jod"] == 10.5
+        assert d7["pricing"]["deposit_required_jod"] == 0.0
         assert d7["pricing"]["discount_applied_jod"] == 0.0
         card = d7["approval_card"]
         assert card["delivery_address"] == "عبدون الشمالي عمارة 14"
