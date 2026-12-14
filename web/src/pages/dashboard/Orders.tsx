@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronDown, Download, Receipt } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Download, Receipt, Send } from 'lucide-react';
 import { useState } from 'react';
 import { Badge, Button, Card, EmptyState, Spinner } from '../../components/ui/ui';
 import { api, type Order } from '../../lib/api';
@@ -11,12 +11,18 @@ function Row({ o, onChanged }: { o: Order; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(false);
+  const [resend, setResend] = useState<'idle' | 'busy' | 'ok' | 'fail'>('idle');
   const tone = o.status === 'confirmed' ? 'ok' : o.status === 'rejected' ? 'bad' : 'neutral';
   const label = o.status === 'confirmed' ? t('orders.confirmed') : o.status === 'completed' ? t('orders.completed') : o.status;
   const complete = async (e: React.MouseEvent) => {
     e.stopPropagation();
     setBusy(true); setErr(false);
     try { await api.completeOrder(o.order_id); onChanged(); } catch { setErr(true); } finally { setBusy(false); }
+  };
+  const resendInvoice = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setResend('busy');
+    try { await api.resendInvoice(o.order_id); setResend('ok'); } catch { setResend('fail'); }
   };
   return (
     <>
@@ -51,6 +57,15 @@ function Row({ o, onChanged }: { o: Order; onChanged: () => void }) {
             </ul>
             <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
               <span className="text-muted">{t('appr.deposit')}: <b className="text-ink tabular">{money(o.pricing.deposit_required_jod, locale)}</b></span>
+              {(o.status === 'confirmed' || o.status === 'completed') && (
+                <span className="inline-flex items-center gap-2">
+                  <Button size="sm" variant="secondary" disabled={resend === 'busy'} onClick={resendInvoice}>
+                    <Send size={15} aria-hidden />{t('orders.resend')}
+                  </Button>
+                  {resend === 'ok' && <span className="text-xs text-ok">{t('orders.resend.ok')}</span>}
+                  {resend === 'fail' && <span role="alert" className="text-xs text-bad">{t('orders.resend.fail')}</span>}
+                </span>
+              )}
               {o.invoice_url && (
                 <a href={o.invoice_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-white px-3 py-1.5 font-medium text-ink hover:bg-cream-2"><Download size={15} aria-hidden />{t('orders.invoice')}</a>
               )}

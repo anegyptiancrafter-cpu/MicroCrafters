@@ -110,6 +110,8 @@ export const api = {
   telegramLink: () => request<{ code: string; bot_username: string | null; url: string | null }>('/api/dashboard/telegram-link'),
   completeOrder: (id: string) =>
     request<Order>(`/api/dashboard/orders/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
+  resendInvoice: (id: string) =>
+    request<{ status: string }>(`/api/dashboard/orders/${encodeURIComponent(id)}/resend-invoice`, { method: 'POST' }),
   oven: () => request<OvenBooking[]>('/api/dashboard/oven'),
   chat: (text: string, threadId?: string) =>
     request<TurnResult>('/api/dashboard/chat', { method: 'POST', body: JSON.stringify({ text, thread_id: threadId }) }),

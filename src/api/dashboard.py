@@ -497,6 +497,48 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             raise HTTPException(status_code=404, detail="order_not_found")
         return adapt_order(row)
 
+    @router.post("/api/dashboard/orders/{order_id}/resend-invoice")
+    async def resend_invoice(order_id: str, request: Request, _u: User) -> dict[str, Any]:
+        """Re-send the PDF invoice of a confirmed order to its Telegram customer."""
+        from pathlib import Path
+
+        from contracts.mcp_contracts import SendTelegramDocumentRequest
+        from src.channels.privacy import PseudonymService
+        from src.mcp_servers.invoice_server import load_invoice_pdf
+
+        eng = _engine(request)
+        settings = request.app.state.settings
+        rows = await eng.nodes.gateway.list_orders()
+        order = next((r for r in rows if r.get("order_id") == order_id), None)
+        if order is None:
+            raise HTTPException(status_code=404, detail="order_not_found")
+        if order.get("status") not in {"confirmed", "completed"}:
+            raise HTTPException(status_code=409, detail=f"order_not_confirmed:{order.get('status')}")
+        pdf = await asyncio.to_thread(load_invoice_pdf, settings, order_id)
+        if not pdf:
+            raise HTTPException(status_code=404, detail="invoice_not_found")
+        chat_id = PseudonymService(eng.nodes.ledger, settings).lookup_chat_id_by_ref(
+            "telegram", str(order.get("customer_phone") or "")
+        )
+        if not chat_id:
+            raise HTTPException(status_code=409, detail="customer_chat_unknown")
+        out_dir = settings.invoice_dir_path
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = Path(out_dir) / f"{order_id}.pdf"
+        path.write_bytes(pdf)
+        res = await eng.nodes.gateway.send_telegram_document(
+            SendTelegramDocumentRequest(
+                chat_id=chat_id,
+                document_path=str(path),
+                caption=f"فاتورة طلب رقم {order_id}",
+                filename=f"{order_id}.pdf",
+                thread_id=str(order.get("thread_id") or ""),
+            )
+        )
+        if str(res.get("status")) != "sent":
+            raise HTTPException(status_code=502, detail="telegram_unreachable")
+        return {"status": "sent", "order_id": order_id}
+
     @router.get("/api/dashboard/oven")
     async def oven(request: Request, _u: User) -> list[dict[str, Any]]:
         rows = await _engine(request).nodes.gateway.list_oven_bookings()

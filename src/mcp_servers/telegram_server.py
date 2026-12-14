@@ -167,6 +167,7 @@ class TelegramBackend:
 
         url = self._endpoint(method)
         attempt = 0
+        net_attempt = 0
         while True:
             try:
                 async with httpx.AsyncClient(**self._client_kwargs(timeout_sec)) as client:
@@ -177,7 +178,21 @@ class TelegramBackend:
                     else:
                         resp = await client.post(url, json={})
             except httpx.HTTPError as exc:
-                raise TelegramApiError(f"Telegram HTTP transport error on {method}: {exc}") from exc
+                # Serverless egress to Telegram drops now and then: retry before giving up, so a
+                # customer message or invoice is not silently downgraded to the local mirror.
+                if net_attempt < 2:
+                    net_attempt += 1
+                    logger.warning(
+                        "Telegram transport error on %s (%s); retry %d/2",
+                        method,
+                        type(exc).__name__,
+                        net_attempt,
+                    )
+                    await asyncio.sleep(0.6 * net_attempt)
+                    continue
+                raise TelegramApiError(
+                    f"Telegram HTTP transport error on {method}: {type(exc).__name__} {exc}"
+                ) from exc
 
             if resp.status_code == 429 and attempt < max_retries:
                 retry_after = 1.0
