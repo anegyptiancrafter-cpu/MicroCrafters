@@ -157,3 +157,6 @@ def test_stale_claimed_approval_reappears_and_can_be_retried(tmp_path: Path) -> 
         orders = client.get("/api/dashboard/orders", headers=headers).json()
         assert orders and orders[0]["status"] == "confirmed"
         assert client.get("/api/dashboard/approvals", headers=headers).json() == []
+        # A finished approval keeps `claiming:*`; it must never be mistaken for a stuck one.
+        with tenant_scope(tenant):
+            assert ledger.list_stale_claims(0) == []

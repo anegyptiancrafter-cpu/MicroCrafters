@@ -570,6 +570,24 @@ class AuditLedger:
         now = datetime.now(UTC)
         for r in rows:
             rec = self._row_to_dispatch_dict(r)
+            # Only unfinished order approvals: a finished one keeps `claiming:*` forever, so
+            # "done" means its final effect (the invoice send) is committed.
+            if rec["decision_status"] not in {"claiming:approve", "claiming:edit"}:
+                continue
+            if (rec.get("card") or {}).get("card_type", "new_order") not in {
+                "new_order",
+                "edit_order",
+                "repeat_order",
+            }:
+                continue
+            with contextlib.closing(self._connect()) as conn:
+                done = conn.execute(
+                    "SELECT 1 FROM effects WHERE approval_id = ? AND effect_key = ? "
+                    "AND status = 'committed' LIMIT 1",
+                    (rec["approval_id"], "send_invoice_pdf"),
+                ).fetchone()
+            if done is not None:
+                continue
             claimed_at = (rec.get("decision") or {}).get("claimed_at")
             try:
                 age = (now - datetime.fromisoformat(str(claimed_at))).total_seconds()
