@@ -160,3 +160,55 @@ def test_stale_claimed_approval_reappears_and_can_be_retried(tmp_path: Path) -> 
         # A finished approval keeps `claiming:*`; it must never be mistaken for a stuck one.
         with tenant_scope(tenant):
             assert ledger.list_stale_claims(0) == []
+
+
+def test_full_oven_keeps_card_pending_with_clear_error(tmp_path: Path) -> None:
+    """A full oven slot must not silently consume the approval (card stays pending)."""
+    from src.tenancy import tenant_scope  # noqa: F401
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    app = create_app(_tg_settings(tmp_path), telegram_transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/auth/signup",
+            json={"bakery_name": "مخبز", "owner_name": "owner", "email": "f@example.com", "password": "correct-horse-1"},
+        )
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        tenant = tenant_for_user(r.json()["user"]["user_id"])
+
+        def send(uid: int, text: str) -> dict[str, Any]:
+            return client.post(
+                "/webhook/telegram",
+                headers=HDR,
+                json={
+                    "update_id": uid,
+                    "message": {
+                        "message_id": uid,
+                        "chat": {"id": 5550004, "type": "private"},
+                        "from": {"id": 5550004, "first_name": "Cust"},
+                        "text": text,
+                    },
+                },
+            ).json()["result"]
+
+        send(5000, f"/start {tenant}")
+        send(5001, "بدي صينية كنافة لبكرا العصر استلام من المطبخ اسمي سيف")
+        aid = send(5002, "تأكيد")["approval_card"]["approval_id"]
+        executor = app.state.engine.nodes.executor
+        original = executor.settings.max_oven_units_per_slot
+        object.__setattr__(executor.settings, "max_oven_units_per_slot", 0)
+        try:
+            dec = client.post(
+                f"/api/dashboard/approvals/{aid}/decision", headers=headers, json={"action": "approve"}
+            )
+            assert dec.status_code == 409 and dec.json()["detail"] == "oven_full", dec.text
+            listed = client.get("/api/dashboard/approvals", headers=headers).json()
+            assert [a["approval_id"] for a in listed] == [aid]
+        finally:
+            object.__setattr__(executor.settings, "max_oven_units_per_slot", original)
+        ok = client.post(
+            f"/api/dashboard/approvals/{aid}/decision", headers=headers, json={"action": "approve"}
+        )
+        assert ok.status_code == 200, ok.text

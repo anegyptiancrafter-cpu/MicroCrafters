@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from contracts.schemas import InboundMessage, OwnerDecision
+from contracts.schemas import InboundMessage, OwnerApprovalCard, OwnerDecision
 from src.channels.base import handle_inbound, resume_hitl_decision
 from src.sqlite_utils import connect_sqlite
 from src.tenancy import ensure_tenant, set_tenant, tenant_for_user, tenant_scope
@@ -468,6 +468,20 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             owner_reason=payload.reason,
             decided_by=f"dashboard:{user['email']}",
         )
+        if payload.action == "approve":
+            # Fail fast (card stays pending) instead of silently consuming the approval
+            # when the oven slot is already full at commit time.
+            eng = _engine(request)
+            rec = eng.nodes.ledger.get_dispatch_by_approval_id(approval_id)
+            if rec and rec.get("decision_status") == "pending":
+                try:
+                    card = OwnerApprovalCard.model_validate(rec["card"])
+                except Exception:  # noqa: BLE001
+                    card = None
+                if card is not None and card.card_type in {"new_order", "edit_order", "repeat_order"}:
+                    problem = await eng.nodes.executor.oven_capacity_error(card, eng.nodes.gateway)
+                    if problem:
+                        raise HTTPException(status_code=409, detail="oven_full")
         claimed, result = await resume_hitl_decision(
             _engine(request), approval_id, decision, is_approval_id=True
         )

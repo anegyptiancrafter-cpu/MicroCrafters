@@ -221,6 +221,36 @@ class OrderExecutor:
         self.broadcaster = broadcaster
         self.on_bom_deducted: Any = None
 
+    async def oven_capacity_error(self, card: OwnerApprovalCard, gateway: Any) -> str | None:
+        """Return a message when the requested oven slot is already full, else None."""
+        if card.oven_slot is None:
+            return None
+        prev = self.ledger.get_effect(card.approval_id, "book_oven_slot")
+        if prev and prev.get("status") == "committed":
+            return None
+        order_id = card.existing_order_id or card.approval_id
+        try:
+            req_start = datetime.fromisoformat(card.oven_slot.requested_slot_start)
+            req_end = datetime.fromisoformat(card.oven_slot.requested_slot_end)
+        except ValueError:
+            return None
+        used = 0
+        for b in await gateway.list_oven_bookings():
+            if b.get("order_id") == order_id:
+                continue
+            try:
+                bs = datetime.fromisoformat(str(b["slot_start"]))
+                be = datetime.fromisoformat(str(b["slot_end"]))
+            except (KeyError, ValueError):
+                continue
+            if bs < req_end and req_start < be:
+                used += int(b.get("required_oven_units", b.get("required_units", 1)))
+        cap = self.settings.max_oven_units_per_slot
+        need = card.oven_slot.required_oven_units
+        if used + need > cap:
+            return f"oven_full:{used}+{need}/{cap}"
+        return None
+
     async def run_dry_run(
         self,
         *,

@@ -37,8 +37,12 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
       await api.decide(card.approval_id, action);
       onDone();
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 409 ? t('appr.already') : t('err.generic'));
-      if (e instanceof ApiError && e.status === 409) onDone();
+      if (e instanceof ApiError && e.code === 'oven_full') {
+        setError(t('appr.ovenFull'));
+      } else {
+        setError(e instanceof ApiError && e.status === 409 ? t('appr.already') : t('err.generic'));
+        if (e instanceof ApiError && e.status === 409) onDone();
+      }
     } finally {
       setBusy(null);
     }

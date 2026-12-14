@@ -191,6 +191,7 @@ export const ar = {
   'appr.reject': 'رفض',
   'appr.details': 'التفاصيل',
   'appr.already': 'تم اتخاذ قرار بهذا الطلب مسبقاً.',
+  'appr.ovenFull': 'الفرن ممتلئ في موعد هذا الطلب، فلم يُعتمد. ارفض الطلب أو اطلب من الزبون موعداً آخر.',
   // orders
   'orders.empty': 'لا توجد طلبات بعد',
   'orders.empty.h': 'تظهر الطلبات المعتمدة هنا مع فواتيرها الجاهزة للتحميل.',
@@ -430,6 +431,7 @@ export const en: Dict = {
   'appr.reject': 'Reject',
   'appr.details': 'Details',
   'appr.already': 'A decision was already made on this order.',
+  'appr.ovenFull': 'The oven is full at this order\'s slot, so it was not approved. Reject it or ask the customer for another time.',
   'orders.empty': 'No orders yet',
   'orders.empty.h': 'Approved orders appear here with downloadable Arabic PDF invoices.',
   'orders.id': 'Order',
