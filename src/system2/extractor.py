@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -19,6 +20,14 @@ from contracts.schemas import (
 )
 from src.config import Settings
 from src.engine.menu_matcher import ARABIC_DIGITS, MenuMatcher, normalize_arabic
+from src.engine.scheduler import (
+    REL_TIME_AR_RE,
+    REL_TIME_EN_RE,
+    OvenScheduler,
+    extract_date_from_text,
+    extract_time_from_text,
+    strip_date_time_spans,
+)
 from src.engine.slot_gate import is_pure_customer_confirmation
 from src.llm.providers import (
     STRUCTURED_TEMPERATURE,
@@ -243,19 +252,18 @@ _ADDRESS_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 _PHONE_RE = re.compile(r"(?:\+?962[\s\-]?7[789][\s\-]?\d{7}|\b07[789]\d{7}\b)")
-_REL_TIME_AR_RE = re.compile(
-    r"(?:بعد|خلال)\s*(?:ساعتين|ساعه|ساعة|نص\s*ساعه|نصف\s*ساعه|\d+\s*(?:ساعه|ساعة|ساعات))"
-)
-_REL_TIME_EN_RE = re.compile(
-    r"\bin\s+(?:an?|one|two|\d+(?:\.\d+)?)\s+hours?\b",
-    re.IGNORECASE,
-)
+_REL_TIME_AR_RE = REL_TIME_AR_RE
+_REL_TIME_EN_RE = REL_TIME_EN_RE
 _CLOCK_EN_AR_RE = re.compile(
     r"(?:الساعه\s*)?\d{1,2}(?::\d{2})?\s*(?:العصر|الصبح|صباحا|مساء|الظهر|المسا|الفجر|pm|am)\b",
     re.IGNORECASE,
 )
 _EXPLICIT_NAME_INTRO_RE = re.compile(
-    r"(?:اسمي|الاسم|اسم\s+العميل|معك|\bmy\s+name\s+is|\bname\s*[:=]|\bthis\s+is|\bi['’]?m)\b",
+    r"(?:(?:اسمي|الاسم|اسم\s+العميل|معك)(?:\s*[:=]|\b)|\b(?:my\s+name\s+is|name\s*[:=]|this\s+is|i['’]?m)\b)",
+    re.IGNORECASE,
+)
+_STATED_TOTAL_RE = re.compile(
+    r"(?:المجموع|الإجمالي|الاجمالي|total)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:د\.أ|دينار|دنانير|jod|jd)?",
     re.IGNORECASE,
 )
 _EXPLICIT_INSCRIPTION_TRIGGER_RE = re.compile(
@@ -288,12 +296,13 @@ STRICT SECURITY & ACCURACY RULES:
 3. NEVER calculate prices, totals, deposits, decide order completeness, or author follow-up questions.
 4. AMBIGUITY OVER GUESSING: If the customer gives a generic category without flavor/variant (e.g., "عاوز كيكة", "I want a cake", "عاوز حلويات", "I want sweets"), keep items=[] and set ambiguous_item_query to that generic phrase. NEVER pick a specific SKU!
 5. Extract ONLY slots explicitly present or corrected in the latest customer message:
-   - items (with quantity, quantity_explicit=false if ambiguous mass/plural without count, servings, custom_inscription)
+   - items (with quantity, quantity_explicit=false if ambiguous mass/plural without count, servings, custom_inscription). On multi-line order messages, extract ALL items across all lines; never confuse line prices, "(15 شخص)" servings, or "(12 قطعة)" pack counts with order quantity.
    - delivery_mode ("delivery" | "pickup" | "unknown"), delivery_zone_raw (ANY area/city named by customer, even if unlisted), delivery_address_notes (street/building/floor/landmark)
-   - requested_date_raw, requested_time_raw, customer_name, customer_phone
+   - requested_date_raw, requested_time_raw: Preserve the EXACT date and time expressed by the customer (e.g. "25 كانون الأول", "17:30", "5:30 pm"). NEVER round 17:30 to 18:00, NEVER replace a stated calendar date with tomorrow, and NEVER invent a date or time if none was stated.
+   - customer_name, customer_phone, customer_stated_total_jod (only if the customer explicitly wrote a total such as "المجموع: 38.50").
    - cake_inscription ("NONE" when customer says no writing / بدون كتابة / لا while awaiting cake_inscription)
    - self_correction_resolved (true on explicit corrections like "خليها 3 بدل 2", "اسمي سارة مش ريم", "لا خليها استلام")
-6. Use <active_order_draft> ONLY as read-only context to disambiguate short answers ("عبدون", "لا", "أحمد"). Leave absent fields as null/[]/"unknown" (never copy unchanged slots from <active_order_draft>).
+6. Use <current_datetime_amman>, <active_order_draft>, and <conversation_history> ONLY as read-only context (for example, to resolve choosing an alternative from suggested_slots like "الأول" / "الثاني" or disambiguating short answers like "عبدون", "لا", "أحمد"). Leave absent fields as null/[]/"unknown" (never copy unchanged slots from <active_order_draft>).
 Return ONLY valid JSON matching the exact schema."""
 
 
@@ -322,6 +331,7 @@ class _GeminiExtractionSchema(BaseModel):
     customer_name: str | None = None
     customer_phone: str | None = None
     cake_inscription: str | None = None
+    customer_stated_total_jod: float | None = None
     is_repeat_order: bool = False
     repeat_modifications: str | None = None
     is_edit_order: bool = False
@@ -370,6 +380,8 @@ class System2Extractor:
         audio_bytes: bytes | None = None,
         audio_mime: str = "audio/wav",
         order_draft: dict[str, Any] | None = None,
+        chat_history: list[dict[str, str]] | None = None,
+        reference_now: datetime | None = None,
     ) -> System2ExtractionResult:
         """Extract structured order slots for the current turn."""
         self.last_llm_errors = []
@@ -387,6 +399,8 @@ class System2Extractor:
                 audio_bytes=audio_bytes,
                 audio_mime=audio_mime,
                 order_draft=order_draft,
+                chat_history=chat_history,
+                reference_now=reference_now,
             )
             if llm_result is not None:
                 llm_result = self._postprocess_llm_result(
@@ -395,6 +409,7 @@ class System2Extractor:
                     guard_injection=guard.injection_detected,
                     guard_discount=guard.discount_override_attempted,
                     order_draft=order_draft,
+                    reference_now=reference_now,
                 )
                 had_turn_items = bool(llm_result.items)
                 return self._apply_followup_quantity(
@@ -435,6 +450,7 @@ class System2Extractor:
         guard_injection: bool,
         guard_discount: bool,
         order_draft: dict[str, Any] | None = None,
+        reference_now: datetime | None = None,
     ) -> System2ExtractionResult:
         """Apply deterministic safety and ambiguity guardrails on top of LLM extraction."""
         text_digits = raw_text.translate(ARABIC_DIGITS)
@@ -553,9 +569,43 @@ class System2Extractor:
                 if det_mode == "unknown":
                     det_mode = "delivery"
 
-        det_date = llm_result.requested_date_raw or self._extract_date_raw(norm, text_digits)
-        det_time = llm_result.requested_time_raw or self._extract_time_raw(norm, text_digits)
+        rule_date = self._extract_date_raw(norm, text_digits)
+        rule_time = self._extract_time_raw(norm, text_digits)
+        scheduler = OvenScheduler(self.settings.timezone)
+        det_date: str | None
+        if rule_date and llm_result.requested_date_raw:
+            v_llm = scheduler.validate_datetime(
+                llm_result.requested_date_raw, None, reference_now=reference_now
+            )
+            v_rule = scheduler.validate_datetime(rule_date, None, reference_now=reference_now)
+            if v_rule.error_code == "invalid_date" or (
+                v_rule.date_resolved and v_llm.date_resolved != v_rule.date_resolved
+            ):
+                det_date = rule_date
+            else:
+                det_date = llm_result.requested_date_raw
+        else:
+            det_date = llm_result.requested_date_raw or rule_date
+
+        det_time: str | None
+        if rule_time and llm_result.requested_time_raw:
+            rt_m = re.search(r"\b(\d{1,2}):(\d{2})\b", rule_time.translate(ARABIC_DIGITS))
+            lt_m = re.search(
+                r"\b(\d{1,2}):(\d{2})\b", str(llm_result.requested_time_raw).translate(ARABIC_DIGITS)
+            )
+            if rt_m and (
+                not lt_m
+                or (int(rt_m.group(1)) % 12, int(rt_m.group(2)))
+                != (int(lt_m.group(1)) % 12, int(lt_m.group(2)))
+            ):
+                det_time = rule_time
+            else:
+                det_time = llm_result.requested_time_raw
+        else:
+            det_time = llm_result.requested_time_raw or rule_time
         det_phone = llm_result.customer_phone or self._extract_customer_phone(text_digits)
+        det_stated_total = llm_result.customer_stated_total_jod or self._extract_stated_total(text_digits)
+        invalid_qty_note = self._detect_invalid_quantity(text_digits, clean_items)
 
         # Guard delivery_address_notes: never accept LLM hallucinations without address markers or awaiting_slot
         has_addr_context = (awaiting_slot == "delivery_address") or bool(
@@ -623,6 +673,8 @@ class System2Extractor:
                 "customer_name": det_name,
                 "customer_phone": det_phone,
                 "cake_inscription": det_insc,
+                "customer_stated_total_jod": det_stated_total,
+                "invalid_quantity_note": invalid_qty_note,
                 "requested_date_raw": det_date,
                 "requested_time_raw": det_time,
                 "missing_fields": [],
@@ -635,13 +687,20 @@ class System2Extractor:
 
     @staticmethod
     def _strip_non_quantity_numbers(norm_text: str) -> str:
-        """Remove servings, clock times, percentages, ISO dates, phone & address numbers."""
+        """Remove servings, pack counts, dates, clock times, prices, phone & address numbers."""
         stripped = _PHONE_RE.sub(" ", norm_text)
-        stripped = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", stripped)
+        stripped = strip_date_time_spans(stripped)
         stripped = _ADDRESS_NUMBER_RE.sub(" ", stripped)
         stripped = re.sub(
             r"\b\d+\s*(?:شخص|اشخاص|نفر|افراد|servings?|people|persons?)\b",
             " ",
+            stripped,
+            flags=re.IGNORECASE,
+        )
+        # Strip pack-size counts such as "(12 قطعة)" / "(9 قطع)" / "(12 pcs)" inside box/tray descriptions
+        stripped = re.sub(
+            r"(?<!\S)(?:بوكس|box|صينيه|tray)\b[^،,\n]{0,40}?\b\d+\s*(?:قطعه|قطعة|قطع|pcs|pieces?)\b",
+            lambda m: re.sub(r"\b\d+\s*(?:قطعه|قطعة|قطع|pcs|pieces?)\b", " ", m.group(0), flags=re.IGNORECASE),
             stripped,
             flags=re.IGNORECASE,
         )
@@ -652,13 +711,13 @@ class System2Extractor:
         stripped = _REL_TIME_EN_RE.sub(" ", stripped)
         stripped = re.sub(r"\b\d+\s*%", " ", stripped)
         stripped = re.sub(
-            r"(?:سعر|بسعر|خصم|تخفيض|price|discount)\s*\d+(?:\.\d+)?\s*%?",
+            r"(?:سعر|بسعر|خصم|تخفيض|المجموع|الاجمالي|الإجمالي|price|discount|total)\s*[:=]?\s*\d+(?:[\s.]\d+)?\s*%?",
             " ",
             stripped,
             flags=re.IGNORECASE,
         )
         stripped = re.sub(
-            r"\b\d+(?:\.\d+)?\s*(?:%|دينار|دنانير|د\.أ|jd|jod|dinar|dinars)\b",
+            r"\b\d+(?:[\s.]\d{2})?\s*(?:%|د\s*ا|د\.أ|دينار|دنانير|jd|jod|dinar|dinars)\b",
             " ",
             stripped,
             flags=re.IGNORECASE,
@@ -756,7 +815,18 @@ class System2Extractor:
         audio_bytes: bytes | None = None,
         audio_mime: str = "audio/wav",
         order_draft: dict[str, Any] | None = None,
+        chat_history: list[dict[str, str]] | None = None,
+        reference_now: datetime | None = None,
     ) -> System2ExtractionResult | None:
+        now_amman = OvenScheduler(self.settings.timezone).current_time(reference_now)
+        now_str = now_amman.strftime("%Y-%m-%d %H:%M (%A, Asia/Amman)")
+        catalog_str = self.summarize_catalog_for_prompt(self.menu_matcher.catalog)
+        zones_str = ", ".join(
+            z.name_ar
+            for z in self.menu_matcher.zones
+            if z.available and z.zone_id != "PICKUP"
+        )
+
         draft_context_str = ""
         if order_draft:
             draft_snapshot = {
@@ -769,6 +839,10 @@ class System2Extractor:
                 "delivery_address": order_draft.get("delivery_address"),
                 "requested_datetime": order_draft.get("requested_datetime")
                 or order_draft.get("requested_date_raw"),
+                "requested_date_raw": order_draft.get("requested_date_raw"),
+                "requested_time_raw": order_draft.get("requested_time_raw"),
+                "datetime_issue": order_draft.get("datetime_issue"),
+                "suggested_slots": order_draft.get("suggested_slots") or [],
                 "customer_name": order_draft.get("customer_name"),
                 "cake_inscription": order_draft.get("cake_inscription"),
                 "rejected_zone_query": order_draft.get("rejected_zone_query"),
@@ -782,8 +856,22 @@ class System2Extractor:
                 + "\n</active_order_draft>\n"
             )
 
+        history_str = ""
+        if chat_history:
+            recent = chat_history[-6:]
+            h_lines = [
+                f"- {str(h.get('role', 'user')).replace('<', '&lt;').replace('>', '&gt;')}: "
+                + str(h.get("text", "")).replace("<", "&lt;").replace(">", "&gt;")
+                for h in recent
+            ]
+            history_str = "<conversation_history>\n" + "\n".join(h_lines) + "\n</conversation_history>\n"
+
         prompt = (
+            f"<current_datetime_amman>{now_str}</current_datetime_amman>\n"
+            f"<menu_catalog_items>\n{catalog_str}\n</menu_catalog_items>\n"
+            f"<delivery_zones>{zones_str}</delivery_zones>\n"
             f"Hint: is_repeat={is_repeat_hint}, is_edit={is_edit_hint}.\n"
+            f"{history_str}"
             f"{draft_context_str}"
             f"Customer message transcript:\n{wrap_untrusted_xml(raw_text)}"
         )
@@ -949,9 +1037,10 @@ class System2Extractor:
     ) -> System2ExtractionResult:
         """Rule-based Levantine/Egyptian/English/Arabizi parser for deterministic fallback."""
         text_digits = raw_text.translate(ARABIC_DIGITS)
-        # Clean voice-note hesitation fillers ("يعني بدي... آه... اثنين كيلو...")
+        # Clean voice-note hesitation fillers while preserving newlines for multi-line item lists
         text_clean = re.sub(r"\b(?:آه+|اه+|ام+|يعني)\b", " ", text_digits)
-        text_clean = re.sub(r"\s+", " ", text_clean).strip() or text_digits
+        text_clean = re.sub(r"[ \t\r\f\v]+", " ", text_clean)
+        text_clean = re.sub(r" *\n+ *", "\n", text_clean).strip() or text_digits
         norm = normalize_arabic(text_clean)
         awaiting_slot = (order_draft or {}).get("awaiting_slot")
 
@@ -1068,6 +1157,9 @@ class System2Extractor:
         if not items and not self_corrected:
             ambiguous_query = self._extract_ambiguous_item_query(text_clean)
 
+        stated_total = self._extract_stated_total(text_digits)
+        invalid_qty_note = self._detect_invalid_quantity(text_digits, items)
+
         repeat_mods: str | None = None
         if is_repeat and "بس " in text_clean:
             repeat_mods = text_clean.split("بس ", 1)[1].strip()
@@ -1083,6 +1175,8 @@ class System2Extractor:
             customer_name=customer_name,
             customer_phone=customer_phone,
             cake_inscription=inscription,
+            customer_stated_total_jod=stated_total,
+            invalid_quantity_note=invalid_qty_note,
             is_repeat_order=is_repeat,
             repeat_modifications=repeat_mods,
             is_edit_order=is_edit,
@@ -1254,7 +1348,7 @@ class System2Extractor:
             return ""
         name_esc = re.escape(customer_name.strip())
         out = re.sub(
-            rf"(?:اسمي|الاسم|اسم العميل|معك)\s+{name_esc}",
+            rf"(?:اسمي|الاسم|اسم العميل|معك)(?:\s*[:=]\s*|\s+){name_esc}",
             " ",
             raw_text,
         )
@@ -1270,7 +1364,7 @@ class System2Extractor:
         if is_frustration_or_insult(raw_text):
             return None
         ar_m = re.search(
-            r"(?:اسمي|الاسم|اسم العميل|معك)\s+([^\d،,\n]{2,40}?)(?=\s*(?:،|,|$|\d|ورقم|رقم|مش\b|مو\b|بدل\b|وليس\b|وتوصيل|توصيل|واستلام|استلام|وبكرة|بكرة|وبكرا|بكرا|وبدي|بدي|وعاوز|عاوز|والعنوان|وشارع|شارع|بدون\b|وبدون\b|بلا\b|واكتب|اكتب|كتابة|كتابه))",
+            r"(?:اسمي|الاسم|اسم\s+العميل|معك)(?:\s*[:=]\s*|\s+)([^\d،,\n]{2,40}?)(?=\s*(?:،|,|$|\n|\d|ورقم|رقم|مش\b|مو\b|بدل\b|وليس\b|وتوصيل|توصيل|واستلام|استلام|وبكرة|بكرة|وبكرا|بكرا|وبدي|بدي|وعاوز|عاوز|والعنوان|وشارع|شارع|بدون\b|وبدون\b|بلا\b|واكتب|اكتب|كتابة|كتابه|المجموع|الإجمالي|الاجمالي|الموعد|التاريخ))",
             raw_text,
         )
         if ar_m:
@@ -1373,7 +1467,7 @@ class System2Extractor:
                     flags=re.IGNORECASE,
                 ).strip(" .،,")
                 cleaned = re.sub(
-                    r"\s+(?:بكرة|بكرا|غدا|غداً|اليوم|tomorrow|today)\b.*$",
+                    r"\s+(?:بكرة|بكرا|غدا|غداً|اليوم|tomorrow|today|المجموع|الإجمالي|الاجمالي|الموعد|التاريخ|total)\b.*$",
                     "",
                     cleaned,
                     flags=re.IGNORECASE,
@@ -1409,65 +1503,65 @@ class System2Extractor:
 
     @staticmethod
     def _extract_date_raw(norm: str, raw_text: str) -> str | None:
-        iso_m = re.search(r"\b\d{4}-\d{2}-\d{2}\b", raw_text)
-        if iso_m:
-            return iso_m.group(0)
-        if _REL_TIME_AR_RE.search(norm) or _REL_TIME_EN_RE.search(raw_text.lower()):
-            return "اليوم"
-        for token in [
-            "بعد بكرا",
-            "بعد غد",
-            "بكرا",
-            "غدا",
-            "اليوم",
-            "الاحد",
-            "الاثنين",
-            "الثلاثاء",
-            "الاربعاء",
-            "الخميس",
-            "الجمعه",
-            "السبت",
-            "bukra",
-            "tomorrow",
-            "today",
-        ]:
-            if token in norm or token in raw_text.lower():
-                return token
-        return None
+        return extract_date_from_text(norm, raw_text)
 
     @staticmethod
     def _extract_time_raw(norm: str, raw_text: str) -> str | None:
-        rel_ar = _REL_TIME_AR_RE.search(norm)
-        if rel_ar:
-            return rel_ar.group(0).strip()
-        rel_en = _REL_TIME_EN_RE.search(raw_text.lower())
-        if rel_en:
-            return rel_en.group(0).strip()
+        return extract_time_from_text(norm, raw_text)
 
-        for pattern in (
-            r"(?:الساعه\s*)?\d{1,2}(?::\d{2})?\s*(?:العصر|الصبح|صباحا|مساء|الظهر|المسا|الفجر|pm|am)\b",
-            r"الساعه\s*\d{1,2}(?::\d{2})?",
-            r"\b\d{1,2}:\d{2}\b",
-        ):
-            clock_m = re.search(pattern, norm, re.IGNORECASE)
-            if clock_m:
-                return clock_m.group(0).strip()
-        for token in [
-            "الصبح",
-            "صباحا",
-            "الظهر",
-            "بعد الظهر",
-            "العصر",
-            "المسا",
-            "مساء",
-            "الفجر",
-            "al3aser",
-            "morning",
-            "evening",
-            "afternoon",
-        ]:
-            if token in norm or token in raw_text.lower():
-                return token
+    @staticmethod
+    def _extract_stated_total(raw_text: str) -> float | None:
+        m = _STATED_TOTAL_RE.search((raw_text or "").translate(ARABIC_DIGITS))
+        if not m:
+            return None
+        try:
+            val = float(m.group(1))
+            return val if val >= 0 else None
+        except ValueError:
+            return None
+
+    def _detect_invalid_quantity(
+        self, raw_text: str, items: list[ExtractedItem]
+    ) -> str | None:
+        for item in items:
+            if item.quantity > 50:
+                return f"over_limit:{item.quantity:g}"
+            unit = item.unit
+            if unit is None:
+                matched, _ = self.menu_matcher.match_items([item])
+                if matched:
+                    unit = matched[0].unit
+            if unit in {"cake", "tray", "box"} and not float(item.quantity).is_integer():
+                return f"fractional_discrete:{item.quantity:g}:{unit}"
+
+        cleaned = _INSCRIPTION_STRIP_RE.sub("", raw_text.translate(ARABIC_DIGITS))
+        for clause in _CLAUSE_SPLIT_RE.split(cleaned):
+            c_raw = clause.strip()
+            if not c_raw:
+                continue
+            c_norm = normalize_arabic(c_raw)
+            c_lower = c_raw.lower()
+            matched_kw = self._find_item_keyword(c_norm, c_lower)
+            if not matched_kw:
+                continue
+            _, default_unit = matched_kw
+            raw_clean = re.sub(
+                r"\(\s*\d+\s*(?:قطعه|قطعة|قطع|pcs|pieces?|شخص|اشخاص|نفر)\s*\)",
+                " ",
+                c_raw,
+                flags=re.IGNORECASE,
+            )
+            stripped_raw = System2Extractor._strip_non_quantity_numbers(raw_clean)
+            if re.search(r"(?<!\S)-\d+(?:\.\d+)?(?!\S)", stripped_raw):
+                return "non_positive_quantity"
+            for m in re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])", stripped_raw):
+                val = float(m.group(1))
+                if val == 0:
+                    return "non_positive_quantity"
+                if val > 50:
+                    return f"over_limit:{val:g}"
+                if default_unit in {"cake", "tray", "box"} and not val.is_integer():
+                    return f"fractional_discrete:{val:g}:{default_unit}"
         return None
 
     def _extract_items_with_self_correction(
@@ -1570,6 +1664,17 @@ class System2Extractor:
 
     @staticmethod
     def _extract_quantity_in_clause(c_raw: str, c_norm: str, c_lower: str) -> tuple[float, bool]:
+        raw_clean = re.sub(
+            r"\(\s*\d+\s*(?:قطعه|قطعة|قطع|pcs|pieces?|شخص|اشخاص|نفر)\s*\)",
+            " ",
+            c_raw.translate(ARABIC_DIGITS),
+            flags=re.IGNORECASE,
+        )
+        stripped_raw = System2Extractor._strip_non_quantity_numbers(raw_clean)
+        for num_m in re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])", stripped_raw):
+            val = float(num_m.group(1))
+            if 0 < val <= 50:
+                return val, True
         stripped = System2Extractor._strip_non_quantity_numbers(c_norm)
         for num_m in re.finditer(r"\b(\d+(?:\.\d+)?)\b", stripped):
             val = float(num_m.group(1))

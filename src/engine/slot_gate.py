@@ -19,7 +19,7 @@ from contracts.schemas import (
     OvenSlotCheckResult,
     PricingBreakdown,
 )
-from src.engine.display import format_slot_display
+from src.engine.display import format_hours_ar, format_slot_display
 from src.engine.menu_matcher import normalize_arabic
 
 SlotGateAction = Literal[
@@ -133,9 +133,9 @@ def is_slot_filled(draft: OrderDraft, slot: str) -> bool:
             and all(bool(it.quantity_explicit) for it in draft.items)
         )
     if slot == "requested_datetime":
-        return bool(
-            draft.requested_datetime or draft.requested_date_raw or draft.requested_time_raw
-        )
+        if draft.datetime_issue:
+            return False
+        return bool(draft.requested_datetime or draft.requested_date_raw)
     if slot == "fulfillment_method":
         return draft.fulfillment_method in {"delivery", "pickup"}
     if slot == "delivery_zone":
@@ -453,7 +453,17 @@ def render_customer_echo_summary(
     """Render the deterministic 'here is what we understood from you' confirmation summary."""
     raw_dt = " ".join(x for x in (draft.requested_date_raw, draft.requested_time_raw) if x).strip()
     fallback_slot = (
-        oven_slot.requested_slot_start if oven_slot else str(draft.requested_datetime or "")
+        (oven_slot.customer_requested_at if oven_slot and oven_slot.customer_requested_at else None)
+        or (oven_slot.requested_slot_start if oven_slot else None)
+        or str(draft.requested_datetime or "")
+    )
+    is_default_time_assumed = bool(
+        draft.requested_date_raw
+        and not draft.requested_time_raw
+        and not any(
+            kw in (draft.requested_date_raw or "")
+            for kw in ("هلا", "هلق", "فورا", "الان", "now", "asap")
+        )
     )
 
     if lang == "en":
@@ -468,17 +478,32 @@ def render_customer_echo_summary(
             item_lines.append(f"Cake writing: {insc_txt}")
         blocks.append("\n".join(item_lines))
 
-        dt_txt = raw_dt or format_slot_display(fallback_slot, lang="en")
-        timing = f"Time: {dt_txt}"
+        dt_txt = format_slot_display(fallback_slot, lang="en") if fallback_slot else raw_dt
         if oven_slot and not oven_slot.available:
-            timing = f"Requested time: {format_slot_display(fallback_slot, lang='en')} — needs more preparation time"
+            if not oven_slot.lead_time_ok:
+                if (oven_slot.conflict_reason or "").startswith("Requested time has already passed"):
+                    timing = f"Requested time: {dt_txt} — this time today has already passed"
+                else:
+                    hours_en = int(round(oven_slot.min_lead_hours_required))
+                    timing = (
+                        f"Requested time: {dt_txt} — unavailable "
+                        f"(needs at least {hours_en}h prep time)"
+                    )
+            else:
+                timing = f"Requested time: {dt_txt} — oven schedule is full at this time"
             alts = [
                 format_slot_display(str(s.get("slot_start") or ""), lang="en")
                 for s in oven_slot.suggested_slots[:3]
                 if s.get("slot_start")
             ]
             if alts:
-                timing += "\nAlternative times:\n" + "\n".join(alts)
+                timing += "\nAlternative available times:\n" + "\n".join(
+                    f"{idx}) {alt}" for idx, alt in enumerate(alts, 1)
+                )
+        else:
+            timing = f"Time: {dt_txt}"
+            if is_default_time_assumed:
+                timing += " (default afternoon slot — tell me if you prefer another hour)"
         blocks.append(timing)
 
         if draft.fulfillment_method == "pickup":
@@ -500,9 +525,15 @@ def render_customer_echo_summary(
         for note in extra_notes or []:
             if note:
                 blocks.append(note)
-        blocks.append(
-            "If everything looks right, reply \"confirm\" and I'll send it to the owner."
-        )
+        if oven_slot and not oven_slot.available:
+            blocks.append(
+                'You can choose an alternative time (for example, reply "first" or send a new date/time), '
+                'or reply "confirm" to submit as-is for the owner\'s review.'
+            )
+        else:
+            blocks.append(
+                "If everything looks right, reply \"confirm\" and I'll send it to the owner."
+            )
         return "\n\n".join(blocks)
 
     blocks = ["هذا ملخص طلبك:"]
@@ -517,19 +548,31 @@ def render_customer_echo_summary(
     blocks.append("\n".join(item_lines))
 
     dt_txt = format_slot_display(fallback_slot, lang="ar") if fallback_slot else raw_dt
-    timing = f"الموعد: {dt_txt}"
     if oven_slot and not oven_slot.available:
-        timing = (
-            f"الموعد المطلوب: {format_slot_display(fallback_slot, lang='ar')} "
-            "— بحاجة لوقت تحضير أطول"
-        )
+        if not oven_slot.lead_time_ok:
+            if (oven_slot.conflict_reason or "").startswith("Requested time has already passed"):
+                timing = f"الموعد المطلوب: {dt_txt} — هذا الوقت اليوم قد مضى"
+            else:
+                hours_txt = format_hours_ar(oven_slot.min_lead_hours_required)
+                timing = (
+                    f"الموعد المطلوب: {dt_txt} — غير متاح حالياً "
+                    f"(التحضير يحتاج {hours_txt} على الأقل)"
+                )
+        else:
+            timing = f"الموعد المطلوب: {dt_txt} — جدول الفرن مشغول بهذا الوقت"
         alts = [
             format_slot_display(str(s.get("slot_start") or ""), lang="ar")
             for s in oven_slot.suggested_slots[:3]
             if s.get("slot_start")
         ]
         if alts:
-            timing += "\nالمواعيد البديلة المتاحة:\n" + "\n".join(alts)
+            timing += "\nالمواعيد البديلة المتاحة:\n" + "\n".join(
+                f"{idx}) {alt}" for idx, alt in enumerate(alts, 1)
+            )
+    else:
+        timing = f"الموعد: {dt_txt}"
+        if is_default_time_assumed:
+            timing += " (وقت افتراضي — خبرنا إذا بتحب ساعة ثانية)"
     blocks.append(timing)
 
     if draft.fulfillment_method == "pickup":
@@ -551,7 +594,13 @@ def render_customer_echo_summary(
     for note in extra_notes or []:
         if note:
             blocks.append(note)
-    blocks.append("إذا كل شي صحيح، اكتب «تأكيد» وبرفع طلبك للمالك.")
+    if oven_slot and not oven_slot.available:
+        blocks.append(
+            "تقدر تختار أحد المواعيد البديلة (مثلاً اكتب «الأول» أو أرسل موعداً جديداً)، "
+            "أو اكتب «تأكيد» إذا بتحب نرفع الطلب للمالك للمراجعة كما هو."
+        )
+    else:
+        blocks.append("إذا كل شي صحيح، اكتب «تأكيد» وبرفع طلبك للمالك.")
     return "\n\n".join(blocks)
 
 

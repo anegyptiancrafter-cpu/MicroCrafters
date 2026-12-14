@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from contracts.schemas import (
@@ -23,8 +23,15 @@ from contracts.schemas import (
 )
 from src.agent.executor import stable_args_hash
 from src.agent.trace import WatchdogStopError, WatchdogTracker
+from src.engine.display import format_date_display
 from src.engine.menu_matcher import normalize_arabic
 from src.engine.pricing import PricingEngine
+from src.engine.scheduler import (
+    OPERATING_END_HOUR,
+    OPERATING_START_HOUR,
+    REL_TIME_AR_RE,
+    REL_TIME_EN_RE,
+)
 from src.engine.slot_gate import (
     compute_order_summary_hash,
     evaluate_slot_gate,
@@ -40,6 +47,197 @@ from src.system2.response_verifier import safe_abstain_reply
 
 if TYPE_CHECKING:
     from src.graph.nodes import MicroCraftNodes
+
+
+_ACTIVE_DT_ERRORS = frozenset(
+    {
+        "past_date",
+        "past_time",
+        "invalid_date",
+        "unparsed_date",
+        "too_far_future",
+        "invalid_time",
+        "unparsed_time",
+        "outside_operating_hours",
+    }
+)
+_DATE_ONLY_CLEAR_ERRORS = frozenset(
+    {"past_date", "invalid_date", "unparsed_date", "too_far_future"}
+)
+
+_ORDINAL_SLOT_PATTERNS: tuple[tuple[int, re.Pattern[str]], ...] = (
+    (
+        0,
+        re.compile(
+            r"(?<!\S)(?:الموعد\s+الاول|الخيار\s+الاول|الاول|اول\s+موعد|first|option\s*1|slot\s*1)(?!\S)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        1,
+        re.compile(
+            r"(?<!\S)(?:الموعد\s+الثاني|الخيار\s+الثاني|الثاني|ثاني\s+موعد|تاني|second|option\s*2|slot\s*2)(?!\S)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        2,
+        re.compile(
+            r"(?<!\S)(?:الموعد\s+الثالث|الخيار\s+الثالث|الثالث|ثالث\s+موعد|third|option\s*3|slot\s*3)(?!\S)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_BARE_SLOT_DIGIT_RE = re.compile(r"^\s*([123])\s*[.!؟]?\s*$")
+
+
+def _match_suggested_slot_choice(
+    raw_text: str,
+    suggested_slots: list[dict[str, Any]],
+    *,
+    awaiting_slot: str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve an ordinal/digit reply like 'الأول' / '2' / 'first' to a suggested oven slot."""
+    if not suggested_slots or not raw_text:
+        return None
+    norm = normalize_arabic(raw_text)
+    low = raw_text.strip().lower()
+    for idx, pat in _ORDINAL_SLOT_PATTERNS:
+        if idx < len(suggested_slots) and (pat.search(norm) or pat.search(low)):
+            return suggested_slots[idx]
+    if awaiting_slot in {"customer_confirmation", "requested_datetime"}:
+        m = _BARE_SLOT_DIGIT_RE.match(raw_text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")))
+        if m:
+            idx = int(m.group(1)) - 1
+            if 0 <= idx < len(suggested_slots):
+                return suggested_slots[idx]
+    return None
+
+
+def _build_invalid_quantity_reason(note: str) -> tuple[str, str]:
+    """Return bilingual explanation for deterministic invalid quantity rejection."""
+    if note == "non_positive_quantity":
+        return (
+            "الكمية يجب أن تكون 1 على الأقل (أو 0.5 للأصناف الموزونة بالكيلو). كم الكمية اللي بتحب تطلبها؟",
+            "Quantity must be at least 1 (or 0.5 for items sold by the kilo). How many would you like?",
+        )
+    if note.startswith("over_limit:"):
+        qty_txt = note.split(":", 1)[1]
+        return (
+            f"الكمية المطلوبة ({qty_txt}) تتجاوز الحد الأقصى للطلب الواحد عبر المحادثة (50). "
+            "كم الكمية الدقيقة اللي بتحب نثبّتها؟ وإذا بدك طلبية كبيرة للمناسبات منقدر ننسق مع المالك مباشرة.",
+            f"The requested quantity ({qty_txt}) exceeds the single-order limit via chat (50). "
+            "What exact quantity should we set, or would you like us to arrange a bulk event order?",
+        )
+    if note.startswith("fractional_discrete:"):
+        parts = note.split(":", 2)
+        qty_txt = parts[1] if len(parts) > 1 else ""
+        unit = parts[2] if len(parts) > 2 else "unit"
+        unit_ar = {"cake": "الكيكات", "tray": "الصواني", "box": "البوكسات"}.get(unit, "هذا الصنف")
+        unit_en = {"cake": "cakes", "tray": "trays", "box": "boxes"}.get(unit, "this item")
+        return (
+            f"{unit_ar} تُطلب بعدد صحيح وليس بكسر ({qty_txt}) — مثلاً: 1 أو 2. كم العدد المطلوب؟",
+            f"{unit_en.capitalize()} can only be ordered in whole numbers (not {qty_txt}) — for example, 1 or 2. How many would you like?",
+        )
+    return (
+        "الكمية المدخلة غير صالحة. ممكن توضح العدد المطلوب؟",
+        "The entered quantity is invalid. Could you confirm the quantity you'd like?",
+    )
+
+
+def _record_validation_facts(
+    nodes: MicroCraftNodes,
+    *,
+    thread_id: str,
+    plan_id: str,
+    error_code: str,
+    reason_ar: str,
+    reason_en: str,
+    now_dt: datetime,
+    raw_date: str | None = None,
+    raw_time: str | None = None,
+    raw_qty_note: str | None = None,
+    suggested_slots: list[dict[str, Any]] | None = None,
+) -> None:
+    """Record clock/calendar/limit facts into fact_ledger so numeric grounding allows validation replies."""
+    today_ar = format_date_display(now_dt, lang="ar")
+    today_en = format_date_display(now_dt, lang="en")
+    a_hash = stable_args_hash({"plan": plan_id, "err": error_code})
+    rows: list[dict[str, Any]] = [
+        {
+            "thread_id": thread_id,
+            "plan_id": plan_id,
+            "fact_key": "today_amman_date",
+            "value": {
+                "iso": now_dt.date().isoformat(),
+                "display_ar": today_ar,
+                "display_en": today_en,
+                "year": now_dt.year,
+                "month": now_dt.month,
+                "day": now_dt.day,
+            },
+            "tool_name": "validate_order_data",
+            "args_hash": a_hash,
+        },
+        {
+            "thread_id": thread_id,
+            "plan_id": plan_id,
+            "fact_key": "current_amman_time",
+            "value": now_dt.strftime("%H:%M"),
+            "tool_name": "validate_order_data",
+            "args_hash": a_hash,
+        },
+        {
+            "thread_id": thread_id,
+            "plan_id": plan_id,
+            "fact_key": "operating_hours",
+            "value": {"start": "08:00", "end": "20:00"},
+            "tool_name": "validate_order_data",
+            "args_hash": a_hash,
+        },
+        {
+            "thread_id": thread_id,
+            "plan_id": plan_id,
+            "fact_key": f"validation_error:{error_code}",
+            "value": {
+                "error_code": error_code,
+                "reason_ar": reason_ar,
+                "reason_en": reason_en,
+                "raw_date": raw_date,
+                "raw_time": raw_time,
+                "raw_qty_note": raw_qty_note,
+                "max_quantity": 50,
+                "min_quantity": 1,
+                "min_weight_kg": 0.5,
+                "max_future_months": 6,
+            },
+            "tool_name": "validate_order_data",
+            "args_hash": a_hash,
+        },
+    ]
+    if error_code != "invalid_quantity":
+        rows.append(
+            {
+                "thread_id": thread_id,
+                "plan_id": plan_id,
+                "fact_key": "oven_slot_available",
+                "value": {"available": False, "validation_error": error_code},
+                "tool_name": "validate_datetime",
+                "args_hash": a_hash,
+            }
+        )
+    if suggested_slots:
+        rows.append(
+            {
+                "thread_id": thread_id,
+                "plan_id": plan_id,
+                "fact_key": "oven_suggested_slots",
+                "value": {"suggested_slots": suggested_slots, "conflict_reason": error_code},
+                "tool_name": "nearest_slots",
+                "args_hash": a_hash,
+            }
+        )
+    nodes.ledger.record_facts_batch(rows)
 
 
 def _record_item_and_zone_facts(
@@ -155,6 +353,32 @@ def _record_item_and_zone_facts(
                 "args_hash": a_hash,
             }
         )
+    if merged_draft.requested_datetime or merged_draft.requested_date_raw or merged_draft.requested_time_raw:
+        rows.append(
+            {
+                "thread_id": thread_id,
+                "plan_id": plan_id,
+                "fact_key": "draft_datetime",
+                "value": {
+                    "requested_datetime": merged_draft.requested_datetime,
+                    "requested_date_raw": merged_draft.requested_date_raw,
+                    "requested_time_raw": merged_draft.requested_time_raw,
+                },
+                "tool_name": "validate_datetime",
+                "args_hash": a_hash,
+            }
+        )
+    if merged_draft.customer_stated_total_jod is not None:
+        rows.append(
+            {
+                "thread_id": thread_id,
+                "plan_id": plan_id,
+                "fact_key": "customer_stated_total_jod",
+                "value": merged_draft.customer_stated_total_jod,
+                "tool_name": "order_draft",
+                "args_hash": a_hash,
+            }
+        )
     if rows:
         nodes.ledger.record_facts_batch(rows)
 
@@ -168,6 +392,7 @@ def _record_quote_facts(
     oven_slot: OvenSlotCheckResult,
     lines: list[Any],
     zone: DeliveryZone | None,
+    customer_stated_total_jod: float | None = None,
 ) -> None:
     a_hash = stable_args_hash({"plan": plan_id, "slot": oven_slot.requested_slot_start})
     rows: list[dict[str, Any]] = [
@@ -224,6 +449,38 @@ def _record_quote_facts(
             "args_hash": a_hash,
         }
     )
+    if oven_slot.customer_requested_at:
+        rows.append(
+            {
+                "thread_id": thread_id,
+                "plan_id": plan_id,
+                "fact_key": "customer_requested_at",
+                "value": oven_slot.customer_requested_at,
+                "tool_name": "find_oven_slots",
+                "args_hash": a_hash,
+            }
+        )
+    rows.append(
+        {
+            "thread_id": thread_id,
+            "plan_id": plan_id,
+            "fact_key": "min_lead_hours_required",
+            "value": oven_slot.min_lead_hours_required,
+            "tool_name": "find_oven_slots",
+            "args_hash": a_hash,
+        }
+    )
+    if customer_stated_total_jod is not None:
+        rows.append(
+            {
+                "thread_id": thread_id,
+                "plan_id": plan_id,
+                "fact_key": "customer_stated_total_jod",
+                "value": customer_stated_total_jod,
+                "tool_name": "order_draft",
+                "args_hash": a_hash,
+            }
+        )
     rows.append(
         {
             "thread_id": thread_id,
@@ -290,6 +547,8 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                     audio_bytes=audio_bytes,
                     audio_mime=audio_mime,
                     order_draft=prior_draft.model_dump(),
+                    chat_history=chat_history,
+                    reference_now=nodes.scheduler.current_time(),
                 ),
                 timeout=max(0.05, watchdog.remaining_sec()),
             )
@@ -610,16 +869,71 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
         ):
             draft_update["delivery_address"] = extraction.delivery_address_notes
 
-        if extraction.requested_date_raw:
-            draft_update["requested_date_raw"] = extraction.requested_date_raw
-            if prior_draft.requested_date_raw and extraction.requested_date_raw != prior_draft.requested_date_raw:
-                draft_update["clear_requested_datetime"] = True
-        if extraction.requested_time_raw:
-            draft_update["requested_time_raw"] = extraction.requested_time_raw
-            if prior_draft.requested_time_raw and extraction.requested_time_raw != prior_draft.requested_time_raw:
-                draft_update["clear_requested_datetime"] = True
-        if repeat_default_date and not draft_update.get("requested_date_raw"):
-            draft_update["requested_date_raw"] = repeat_default_date
+        now_dt = nodes.scheduler.current_time()
+        chosen_slot: dict[str, Any] | None = None
+        if (
+            prior_draft.suggested_slots
+            and not extraction.requested_date_raw
+            and not extraction.requested_time_raw
+        ):
+            chosen_slot = _match_suggested_slot_choice(
+                raw_text,
+                prior_draft.suggested_slots,
+                awaiting_slot=prior_draft.awaiting_slot,
+            )
+
+        if chosen_slot and chosen_slot.get("slot_start"):
+            chosen_dt = datetime.fromisoformat(str(chosen_slot["slot_start"]))
+            draft_update["requested_date_raw"] = chosen_dt.date().isoformat()
+            draft_update["requested_time_raw"] = chosen_dt.strftime("%H:%M")
+            draft_update["requested_datetime"] = chosen_dt.isoformat()
+            draft_update["clear_datetime_issue"] = True
+            draft_update["clear_suggested_slots"] = True
+        else:
+            if extraction.requested_date_raw:
+                draft_update["requested_date_raw"] = extraction.requested_date_raw
+                if (
+                    prior_draft.requested_date_raw
+                    and extraction.requested_date_raw != prior_draft.requested_date_raw
+                ):
+                    draft_update["clear_requested_datetime"] = True
+                    if (
+                        not extraction.requested_time_raw
+                        and prior_draft.requested_time_raw
+                        and (
+                            REL_TIME_AR_RE.search(normalize_arabic(prior_draft.requested_time_raw))
+                            or REL_TIME_EN_RE.search(prior_draft.requested_time_raw.lower())
+                        )
+                    ):
+                        draft_update["clear_requested_time_raw"] = True
+            if extraction.requested_time_raw:
+                draft_update["requested_time_raw"] = extraction.requested_time_raw
+                if (
+                    prior_draft.requested_time_raw
+                    and extraction.requested_time_raw != prior_draft.requested_time_raw
+                ):
+                    draft_update["clear_requested_datetime"] = True
+                norm_t = normalize_arabic(extraction.requested_time_raw)
+                if not extraction.requested_date_raw and (
+                    REL_TIME_AR_RE.search(norm_t)
+                    or REL_TIME_EN_RE.search(extraction.requested_time_raw.lower())
+                ):
+                    draft_update["requested_date_raw"] = now_dt.date().isoformat()
+                    draft_update["clear_requested_datetime"] = True
+            if repeat_default_date and not draft_update.get("requested_date_raw") and not prior_draft.requested_date_raw:
+                draft_update["requested_date_raw"] = repeat_default_date
+
+        if extraction.customer_stated_total_jod is not None:
+            draft_update["customer_stated_total_jod"] = float(extraction.customer_stated_total_jod)
+        elif (
+            prior_draft.customer_stated_total_jod is not None
+            and (
+                turn_matched
+                or turn_zone is not None
+                or extraction.delivery_mode != "unknown"
+            )
+        ):
+            draft_update["clear_customer_stated_total_jod"] = True
 
         if extraction.customer_name and is_valid_customer_name(extraction.customer_name):
             draft_update["customer_name"] = extraction.customer_name.strip()
@@ -661,28 +975,42 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
 
         if turn_matched:
             qty_exp_by_idx = [bool(it.quantity_explicit) for it in extraction.items]
-            draft_items_payload = [
-                OrderDraftItem(
-                    sku=ln.item_id,
-                    name_ar=ln.name_ar,
-                    name_en=ln.name_en,
-                    quantity=ln.quantity,
-                    quantity_explicit=(
-                        qty_exp_by_idx[idx] if idx < len(qty_exp_by_idx) else True
-                    ),
-                    is_custom_cake=ln.is_custom_cake,
-                    servings=ln.servings,
-                    custom_inscription=ln.custom_inscription,
-                ).model_dump()
-                for idx, ln in enumerate(turn_matched)
-            ]
+            invalid_qty_note = extraction.invalid_quantity_note
+            draft_items_payload = []
+            for idx, ln in enumerate(turn_matched):
+                item_qty = ln.quantity
+                item_exp = qty_exp_by_idx[idx] if idx < len(qty_exp_by_idx) else True
+                if invalid_qty_note and (
+                    item_qty <= 0
+                    or item_qty > 50
+                    or (ln.unit in {"cake", "tray", "box"} and not float(item_qty).is_integer())
+                    or (
+                        invalid_qty_note.startswith("fractional_discrete:")
+                        and invalid_qty_note.endswith(f":{ln.unit}")
+                    )
+                    or len(turn_matched) == 1
+                ):
+                    item_qty = 1.0
+                    item_exp = False
+                draft_items_payload.append(
+                    OrderDraftItem(
+                        sku=ln.item_id,
+                        name_ar=ln.name_ar,
+                        name_en=ln.name_en,
+                        quantity=item_qty,
+                        quantity_explicit=item_exp,
+                        is_custom_cake=ln.is_custom_cake,
+                        servings=ln.servings,
+                        custom_inscription=ln.custom_inscription,
+                    ).model_dump()
+                )
             draft_update["items"] = draft_items_payload
             if is_item_replacement:
                 draft_update["replace_items"] = True
             draft_update["quantity_explicit"] = all(
                 bool(it["quantity_explicit"]) for it in draft_items_payload
             )
-        elif prior_draft.items and not ambig_query:
+        elif prior_draft.items and not ambig_query and not extraction.invalid_quantity_note:
             has_unit_token = bool(
                 re.search(
                     r"(?<!\S)(?:كيلو|كغ|صينيه|حبه|علبه|بوكس|سدر|kg|kilo|tray|trays|box)(?!\S)",
@@ -745,6 +1073,303 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             if merged_draft.fulfillment_method in {"delivery", "pickup"}
             else "unknown"
         )
+
+        # 4a. Deterministic date & time logical validation (preserve valid fields, reject bad date/time early)
+        if merged_draft.requested_date_raw or merged_draft.requested_time_raw:
+            dt_val = nodes.scheduler.validate_datetime(
+                date_raw=merged_draft.requested_date_raw,
+                time_raw=merged_draft.requested_time_raw,
+                reference_now=now_dt,
+            )
+            if dt_val.valid:
+                resolved_dt = dt_val.customer_requested_at or dt_val.slot_start
+                if resolved_dt and (
+                    merged_draft.requested_datetime != resolved_dt
+                    or merged_draft.datetime_issue is not None
+                ):
+                    draft_update["requested_datetime"] = resolved_dt
+                    draft_update.pop("clear_requested_datetime", None)
+                    draft_update["clear_datetime_issue"] = True
+                    draft_update.pop("datetime_issue", None)
+                    merged_dict = merge_order_draft(prior_draft.model_dump(), draft_update) or {}
+                    merged_draft = OrderDraft.model_validate(merged_dict)
+            elif dt_val.error_code in _ACTIVE_DT_ERRORS:
+                raw_bad_date = merged_draft.requested_date_raw
+                raw_bad_time = merged_draft.requested_time_raw
+                if dt_val.error_code in _DATE_ONLY_CLEAR_ERRORS:
+                    draft_update["clear_requested_date_raw"] = True
+                    draft_update.pop("requested_date_raw", None)
+                    if (merged_draft.requested_time_raw or "").strip():
+                        p_t = nodes.scheduler._parse_time_part(
+                            date_raw=None,
+                            time_raw=merged_draft.requested_time_raw,
+                            now=now_dt,
+                        )
+                        dec_t = p_t.hour + (p_t.minute / 60.0)
+                        if (
+                            p_t.invalid_clock
+                            or not p_t.matched
+                            or dec_t < OPERATING_START_HOUR
+                            or dec_t > OPERATING_END_HOUR
+                        ):
+                            draft_update["clear_requested_time_raw"] = True
+                            draft_update.pop("requested_time_raw", None)
+                else:
+                    draft_update["clear_requested_time_raw"] = True
+                    draft_update.pop("requested_time_raw", None)
+                draft_update["clear_requested_datetime"] = True
+                draft_update.pop("requested_datetime", None)
+                draft_update["datetime_issue"] = dt_val.error_code
+                draft_update.pop("clear_datetime_issue", None)
+                draft_update["customer_confirmed"] = False
+
+                val_slots: list[dict[str, Any]] = []
+                if merged_lines:
+                    bookings = await nodes.gateway.list_oven_bookings()
+                    cat_lookup = {c.item_id: c for c in matcher.catalog}
+                    req_units, min_lead = nodes.scheduler.compute_requirements(
+                        merged_lines, cat_lookup
+                    )
+                    val_slots = nodes.scheduler._find_nearest_available_slots(
+                        start_from=now_dt + timedelta(hours=min_lead),
+                        req_units=req_units,
+                        min_lead_hours=min_lead,
+                        existing_bookings=bookings,
+                        now=now_dt,
+                        limit=3,
+                    )
+                if val_slots:
+                    draft_update["suggested_slots"] = val_slots
+                    draft_update.pop("clear_suggested_slots", None)
+                else:
+                    draft_update["clear_suggested_slots"] = True
+                    draft_update.pop("suggested_slots", None)
+
+                merged_dict = merge_order_draft(prior_draft.model_dump(), draft_update) or {}
+                merged_draft = OrderDraft.model_validate(merged_dict)
+                merged_lines = nodes._materialize_matched_lines(merged_draft)
+
+                if not extraction.invalid_quantity_note and not true_unmatched:
+                    _record_item_and_zone_facts(
+                        nodes,
+                        thread_id=thread_id,
+                        plan_id=plan_id,
+                        matched_lines=merged_lines,
+                        zone=resolved_zone,
+                        ambig_candidates=ambig_candidates,
+                        merged_draft=merged_draft,
+                        unmatched_zone_query=extraction.delivery_zone_raw or merged_draft.delivery_zone,
+                    )
+                    _record_validation_facts(
+                        nodes,
+                        thread_id=thread_id,
+                        plan_id=plan_id,
+                        error_code=dt_val.error_code or "invalid_datetime",
+                        reason_ar=dt_val.reason_ar or "الموعد غير صالح.",
+                        reason_en=dt_val.reason_en or "The requested date/time is invalid.",
+                        now_dt=now_dt,
+                        raw_date=raw_bad_date,
+                        raw_time=raw_bad_time,
+                        suggested_slots=val_slots,
+                    )
+                    item_prices = {ln.item_id: ln.unit_price_jod for ln in merged_lines}
+                    val_reply = nodes.s2_responder.format_validation_reply(
+                        error_code=dt_val.error_code or "invalid_datetime",
+                        reason_ar=dt_val.reason_ar or "الموعد غير صالح.",
+                        reason_en=dt_val.reason_en or "The requested date/time is invalid.",
+                        lang=lang,
+                        raw_customer_text=raw_text,
+                        draft=merged_draft,
+                        today_display=format_date_display(now_dt, lang=lang),
+                        current_time_hhmm=now_dt.strftime("%H:%M"),
+                        suggested_slots=val_slots,
+                        item_prices=item_prices,
+                        zone_fee_jod=resolved_zone.fee_jod if resolved_zone else None,
+                        chat_history=chat_history,
+                    )
+                    fallback_msg = dt_val.reason_en if lang == "en" else dt_val.reason_ar
+                    reply = nodes._grounded_reply(val_reply, fallback_msg or safe_abstain_reply(lang), plan_id)
+                    draft_update["awaiting_slot"] = "requested_datetime"
+                    draft_update["record_asked_slot"] = "requested_datetime"
+                    draft_update["last_bot_reply"] = reply
+                    draft_update["last_bot_reply_hash"] = compute_reply_hash(reply)
+                    dispatches = await nodes._maybe_send_whatsapp_reply(state, reply)
+                    return {
+                        "active_plan_id": plan_id,
+                        "extraction_result": extraction.model_dump(),
+                        "pending_clarification_state": extraction.model_dump(),
+                        "order_draft": nodes._emit_draft_update(state, prior_draft, draft_update),
+                        "matched_lines": [ln.model_dump() for ln in merged_lines],
+                        "unmatched_queries": true_unmatched,
+                        "delivery_zone": resolved_zone.model_dump() if resolved_zone else None,
+                        "clarification_needed": True,
+                        "execution_path": "ORDER_SLOT_FILL",
+                        "customer_reply": reply,
+                        "existing_order": existing_order,
+                        "whatsapp_dispatches": dispatches,
+                        "audit_hashes": audit_hashes,
+                        "chat_history": [{"role": "assistant", "text": reply}],
+                        "trace_events": [
+                            *trace_events,
+                            {
+                                "step": "validate_datetime",
+                                "valid": False,
+                                "error_code": dt_val.error_code,
+                                "llm_errors": llm_errors,
+                            },
+                        ],
+                    }
+            elif dt_val.error_code == "missing_date":
+                draft_update["clear_requested_datetime"] = True
+                draft_update.pop("requested_datetime", None)
+                draft_update["clear_datetime_issue"] = True
+                draft_update.pop("datetime_issue", None)
+                merged_dict = merge_order_draft(prior_draft.model_dump(), draft_update) or {}
+                merged_draft = OrderDraft.model_validate(merged_dict)
+                merged_lines = nodes._materialize_matched_lines(merged_draft)
+                dt_is_next = merged_draft.missing_slots()[:1] == ["requested_datetime"]
+                if (
+                    dt_is_next
+                    and not extraction.invalid_quantity_note
+                    and not true_unmatched
+                ):
+                    _record_item_and_zone_facts(
+                        nodes,
+                        thread_id=thread_id,
+                        plan_id=plan_id,
+                        matched_lines=merged_lines,
+                        zone=resolved_zone,
+                        ambig_candidates=ambig_candidates,
+                        merged_draft=merged_draft,
+                        unmatched_zone_query=extraction.delivery_zone_raw or merged_draft.delivery_zone,
+                    )
+                    _record_validation_facts(
+                        nodes,
+                        thread_id=thread_id,
+                        plan_id=plan_id,
+                        error_code="missing_date",
+                        reason_ar=dt_val.reason_ar or "بأي يوم بتحب تكون الطلبية جاهزة؟",
+                        reason_en=dt_val.reason_en or "Which date would you like your order ready?",
+                        now_dt=now_dt,
+                        raw_time=merged_draft.requested_time_raw,
+                    )
+                    item_prices = {ln.item_id: ln.unit_price_jod for ln in merged_lines}
+                    val_reply = nodes.s2_responder.format_validation_reply(
+                        error_code="missing_date",
+                        reason_ar=dt_val.reason_ar or "بأي يوم بتحب تكون الطلبية جاهزة؟",
+                        reason_en=dt_val.reason_en or "Which date would you like your order ready?",
+                        lang=lang,
+                        raw_customer_text=raw_text,
+                        draft=merged_draft,
+                        today_display=format_date_display(now_dt, lang=lang),
+                        current_time_hhmm=now_dt.strftime("%H:%M"),
+                        item_prices=item_prices,
+                        zone_fee_jod=resolved_zone.fee_jod if resolved_zone else None,
+                        chat_history=chat_history,
+                    )
+                    fallback_msg = dt_val.reason_en if lang == "en" else dt_val.reason_ar
+                    reply = nodes._grounded_reply(val_reply, fallback_msg or safe_abstain_reply(lang), plan_id)
+                    draft_update["awaiting_slot"] = "requested_datetime"
+                    draft_update["record_asked_slot"] = "requested_datetime"
+                    draft_update["last_bot_reply"] = reply
+                    draft_update["last_bot_reply_hash"] = compute_reply_hash(reply)
+                    dispatches = await nodes._maybe_send_whatsapp_reply(state, reply)
+                    return {
+                        "active_plan_id": plan_id,
+                        "extraction_result": extraction.model_dump(),
+                        "pending_clarification_state": extraction.model_dump(),
+                        "order_draft": nodes._emit_draft_update(state, prior_draft, draft_update),
+                        "matched_lines": [ln.model_dump() for ln in merged_lines],
+                        "unmatched_queries": true_unmatched,
+                        "delivery_zone": resolved_zone.model_dump() if resolved_zone else None,
+                        "clarification_needed": True,
+                        "execution_path": "ORDER_SLOT_FILL",
+                        "customer_reply": reply,
+                        "existing_order": existing_order,
+                        "whatsapp_dispatches": dispatches,
+                        "audit_hashes": audit_hashes,
+                        "chat_history": [{"role": "assistant", "text": reply}],
+                        "trace_events": [
+                            *trace_events,
+                            {
+                                "step": "validate_datetime",
+                                "valid": False,
+                                "error_code": "missing_date",
+                                "llm_errors": llm_errors,
+                            },
+                        ],
+                    }
+
+        # 4b. Deterministic invalid quantity validation
+        if extraction.invalid_quantity_note and not true_unmatched:
+            q_reason_ar, q_reason_en = _build_invalid_quantity_reason(extraction.invalid_quantity_note)
+            _record_item_and_zone_facts(
+                nodes,
+                thread_id=thread_id,
+                plan_id=plan_id,
+                matched_lines=merged_lines,
+                zone=resolved_zone,
+                ambig_candidates=ambig_candidates,
+                merged_draft=merged_draft,
+                unmatched_zone_query=extraction.delivery_zone_raw or merged_draft.delivery_zone,
+            )
+            _record_validation_facts(
+                nodes,
+                thread_id=thread_id,
+                plan_id=plan_id,
+                error_code="invalid_quantity",
+                reason_ar=q_reason_ar,
+                reason_en=q_reason_en,
+                now_dt=now_dt,
+                raw_qty_note=extraction.invalid_quantity_note,
+            )
+            item_prices = {ln.item_id: ln.unit_price_jod for ln in merged_lines}
+            val_reply = nodes.s2_responder.format_validation_reply(
+                error_code="invalid_quantity",
+                reason_ar=q_reason_ar,
+                reason_en=q_reason_en,
+                lang=lang,
+                raw_customer_text=raw_text,
+                draft=merged_draft,
+                today_display=format_date_display(now_dt, lang=lang),
+                current_time_hhmm=now_dt.strftime("%H:%M"),
+                item_prices=item_prices,
+                zone_fee_jod=resolved_zone.fee_jod if resolved_zone else None,
+                chat_history=chat_history,
+            )
+            fallback_msg = q_reason_en if lang == "en" else q_reason_ar
+            reply = nodes._grounded_reply(val_reply, fallback_msg, plan_id)
+            draft_update["awaiting_slot"] = "quantity"
+            draft_update["record_asked_slot"] = "quantity"
+            draft_update["last_bot_reply"] = reply
+            draft_update["last_bot_reply_hash"] = compute_reply_hash(reply)
+            dispatches = await nodes._maybe_send_whatsapp_reply(state, reply)
+            return {
+                "active_plan_id": plan_id,
+                "extraction_result": extraction.model_dump(),
+                "pending_clarification_state": extraction.model_dump(),
+                "order_draft": nodes._emit_draft_update(state, prior_draft, draft_update),
+                "matched_lines": [ln.model_dump() for ln in merged_lines],
+                "unmatched_queries": true_unmatched,
+                "delivery_zone": resolved_zone.model_dump() if resolved_zone else None,
+                "clarification_needed": True,
+                "execution_path": "ORDER_SLOT_FILL",
+                "customer_reply": reply,
+                "existing_order": existing_order,
+                "whatsapp_dispatches": dispatches,
+                "audit_hashes": audit_hashes,
+                "chat_history": [{"role": "assistant", "text": reply}],
+                "trace_events": [
+                    *trace_events,
+                    {
+                        "step": "validate_quantity",
+                        "valid": False,
+                        "note": extraction.invalid_quantity_note,
+                        "llm_errors": llm_errors,
+                    },
+                ],
+            }
+
         missing_slots = merged_draft.missing_slots()
 
         user_gave_new_info = (
@@ -757,6 +1382,7 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             or merged_draft.delivery_address != prior_draft.delivery_address
             or merged_draft.requested_date_raw != prior_draft.requested_date_raw
             or merged_draft.requested_time_raw != prior_draft.requested_time_raw
+            or merged_draft.requested_datetime != prior_draft.requested_datetime
             or (bool(extraction.customer_name) and merged_draft.customer_name != prior_draft.customer_name)
             or merged_draft.cake_inscription != prior_draft.cake_inscription
             or merged_draft.injection_detected != prior_draft.injection_detected
@@ -850,16 +1476,59 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                 date_raw=merged_draft.requested_date_raw,
                 time_raw=merged_draft.requested_time_raw,
                 existing_bookings=bookings,
+                reference_now=now_dt,
             )
-            if not merged_draft.requested_datetime:
-                draft_update["requested_datetime"] = quote_oven_slot.requested_slot_start
+            resolved_dt_val = (
+                quote_oven_slot.customer_requested_at or quote_oven_slot.requested_slot_start
+            )
+            if merged_draft.requested_datetime != resolved_dt_val:
+                draft_update["requested_datetime"] = resolved_dt_val
                 merged_draft = merged_draft.model_copy(
-                    update={"requested_datetime": quote_oven_slot.requested_slot_start}
+                    update={"requested_datetime": resolved_dt_val}
                 )
+            if not quote_oven_slot.available and quote_oven_slot.suggested_slots:
+                draft_update["suggested_slots"] = quote_oven_slot.suggested_slots
+                merged_draft = merged_draft.model_copy(
+                    update={"suggested_slots": quote_oven_slot.suggested_slots}
+                )
+            elif quote_oven_slot.available and (
+                merged_draft.suggested_slots or prior_draft.suggested_slots
+            ):
+                draft_update["clear_suggested_slots"] = True
+                merged_draft = merged_draft.model_copy(update={"suggested_slots": []})
+
+            if (
+                merged_draft.customer_stated_total_jod is not None
+                and abs(merged_draft.customer_stated_total_jod - quote_pricing.total_jod) > 0.01
+                and not (merged_draft.injection_detected or merged_draft.discount_request_ignored)
+            ):
+                stated = merged_draft.customer_stated_total_jod
+                if (
+                    abs(stated - quote_pricing.subtotal_jod) <= 0.01
+                    and quote_pricing.delivery_fee_jod > 0
+                    and resolved_zone is not None
+                ):
+                    extra_notes.append(
+                        f"Note: the {stated:.2f} JOD mentioned is for the items subtotal; "
+                        f"including delivery to {resolved_zone.name_en} ({quote_pricing.delivery_fee_jod:.2f} JOD), "
+                        f"the total is {quote_pricing.total_jod:.2f} JOD."
+                        if lang == "en"
+                        else f"ملاحظة: المبلغ المذكور ({stated:.2f} د.أ) هو للأصناف فقط؛ مع رسوم التوصيل إلى {resolved_zone.name_ar} "
+                        f"({quote_pricing.delivery_fee_jod:.2f} د.أ) يصبح الإجمالي {quote_pricing.total_jod:.2f} د.أ."
+                    )
+                else:
+                    extra_notes.append(
+                        f"Note: based on our official catalog prices, the total is {quote_pricing.total_jod:.2f} JOD "
+                        f"(not {stated:.2f} JOD)."
+                        if lang == "en"
+                        else f"ملاحظة: حسب الأسعار الرسمية بالقائمة، الإجمالي الفعلي هو {quote_pricing.total_jod:.2f} د.أ "
+                        f"(وليس {stated:.2f} د.أ)."
+                    )
+
             current_summary_hash = compute_order_summary_hash(
                 merged_draft,
                 quote_pricing,
-                resolved_slot_start=quote_oven_slot.requested_slot_start,
+                resolved_slot_start=resolved_dt_val,
             )
             if (
                 merged_draft.customer_confirmed
@@ -876,6 +1545,7 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                 oven_slot=quote_oven_slot,
                 lines=merged_lines,
                 zone=resolved_zone,
+                customer_stated_total_jod=merged_draft.customer_stated_total_jod,
             )
 
         # 6. Deterministic slot gate (ask missing slot OR echo summary for customer confirmation)
@@ -917,6 +1587,8 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                     item_prices=item_prices,
                     extra_context=effective_extra,
                     include_ack=bool(user_gave_new_info) and not frustrated_empty,
+                    raw_customer_text=raw_text,
+                    chat_history=chat_history,
                 )
                 grounded_slot = nodes._grounded_reply(slot_reply, gate_decision.message, plan_id)
                 reply, repeated_guarded = nodes._apply_anti_repetition_guard(
@@ -1093,6 +1765,7 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             date_raw=merged_extraction.requested_date_raw,
             time_raw=merged_extraction.requested_time_raw,
             existing_bookings=bookings,
+            reference_now=now_dt,
         )
         _record_quote_facts(
             nodes,
@@ -1102,6 +1775,7 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             oven_slot=oven_slot,
             lines=merged_lines,
             zone=resolved_zone,
+            customer_stated_total_jod=merged_draft.customer_stated_total_jod,
         )
 
         verified_existing_order_id: str | None = None
@@ -1161,11 +1835,12 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             if merged_draft.delivery_address and merged_delivery_mode == "delivery"
             else ""
         )
+        slot_display = oven_slot.customer_requested_at or oven_slot.requested_slot_start
         summary_ar = (
             f"العميل: {resolved_name} ({resolved_phone})\n"
             f"الأصناف: {items_summary}\n"
             f"التسليم: {resolved_zone.name_ar if resolved_zone else merged_delivery_mode}{addr_line}\n"
-            f"الموعد: {oven_slot.requested_slot_start} ({slot_status})\n"
+            f"الموعد: {slot_display} ({slot_status})\n"
             f"المخزون: {inv_status}\n"
             f"الإجمالي: {pricing.total_jod:.2f} د.أ"
             + (f" | العربون: {pricing.deposit_required_jod:.2f} د.أ" if pricing.deposit_required_jod > 0 else "")
@@ -1177,9 +1852,9 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             + f"Slot OK: {oven_slot.available}"
         )
         chosen_t = (
-            oven_slot.requested_slot_start[11:16]
-            if len(oven_slot.requested_slot_start) >= 16
-            else oven_slot.requested_slot_start
+            slot_display[11:16]
+            if len(slot_display) >= 16
+            else slot_display
         )
         considered_summary = (
             f"تم اختيار {chosen_t} (متاح)"
@@ -1187,13 +1862,13 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             else f"المطلوب {chosen_t} غير متاح ({oven_slot.conflict_reason or 'تعارض'})"
         )
         if not oven_slot.available and oven_slot.suggested_slots:
-            alts = "، ".join(
+            alts_txt = "، ".join(
                 s.get("slot_start", "")[11:16]
                 for s in oven_slot.suggested_slots[:2]
                 if s.get("slot_start")
             )
-            if alts:
-                considered_summary += f"؛ بدائل: {alts}"
+            if alts_txt:
+                considered_summary += f"؛ بدائل: {alts_txt}"
 
         card = OwnerApprovalCard(
             approval_id=approval_id,
@@ -1254,7 +1929,7 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
         )
         audit_hashes.append(det_rec.entry_hash)
 
-        draft_update["requested_datetime"] = oven_slot.requested_slot_start
+        draft_update["requested_datetime"] = oven_slot.customer_requested_at or oven_slot.requested_slot_start
         draft_update["awaiting_slot"] = "ready_for_hitl"
 
         return {

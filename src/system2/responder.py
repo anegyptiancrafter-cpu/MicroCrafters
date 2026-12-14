@@ -185,10 +185,14 @@ class System2Responder:
                 if lang == "en"
                 else f"العنوان: {draft.delivery_address}"
             )
-        if draft.requested_date_raw or draft.requested_time_raw or draft.requested_datetime:
+        if draft.requested_datetime:
+            dt_txt = format_slot_display(draft.requested_datetime, lang=lang)
+            if dt_txt:
+                lines.append(f"Time: {dt_txt}" if lang == "en" else f"الموعد: {dt_txt}")
+        elif draft.requested_date_raw or draft.requested_time_raw:
             dt_txt = " ".join(
                 x for x in [draft.requested_date_raw, draft.requested_time_raw] if x
-            ) or str(draft.requested_datetime or "")
+            )
             if dt_txt:
                 lines.append(f"Time: {dt_txt}" if lang == "en" else f"الموعد: {dt_txt}")
         if draft.requires_cake_inscription() and draft.cake_inscription:
@@ -211,6 +215,11 @@ class System2Responder:
         header = "Got it — saved so far:" if lang == "en" else "تمام، سجّلت لحد الآن:"
         return f"{header}\n\n" + "\n".join(lines)
 
+    def _has_any_llm(self) -> bool:
+        return any(c.available for _, c in self.compat_clients) or bool(
+            self.settings.gemini_api_key
+        )
+
     def format_gate_reply(
         self,
         *,
@@ -220,9 +229,12 @@ class System2Responder:
         item_prices: dict[str, float] | None = None,
         extra_context: str = "",
         include_ack: bool = True,
+        raw_customer_text: str = "",
+        chat_history: list[dict[str, str]] | None = None,
     ) -> str:
-        """Render the deterministic slot-gate message directly without LLM question authoring."""
+        """Render the slot-gate reply, polishing naturally via LLM when available and verified."""
         sections: list[str] = []
+        ack = ""
         if include_ack and decision.action != "UNSUPPORTED_ZONE":
             ack = self._acknowledge_captured_summary(
                 draft,
@@ -236,7 +248,154 @@ class System2Responder:
             sections.append(extra_context.strip())
         if decision.message:
             sections.append(decision.message)
-        return "\n\n".join(sections).strip()
+        fallback_reply = "\n\n".join(sections).strip()
+
+        # Keep item disambiguation option lists and unsupported-zone area lists deterministic
+        # so exact SKU prices and all supported zones are never altered or omitted.
+        if (
+            not self._has_any_llm()
+            or decision.action != "ASK_SLOT"
+            or decision.target_slot == "item_disambiguation"
+        ):
+            return fallback_reply
+
+        lang = decision.lang
+        verified_facts: dict[str, Any] = {
+            "reply_language": lang,
+            "target_slot": decision.target_slot,
+            "question_to_ask": decision.message,
+            "saved_summary": ack,
+            "items": [
+                {
+                    "name": it.name_en if lang == "en" else it.name_ar,
+                    "quantity": f"{it.quantity:g}",
+                    "unit_price_jod": (
+                        f"{item_prices[it.sku]:.2f}"
+                        if item_prices and it.sku in item_prices
+                        else None
+                    ),
+                }
+                for it in draft.items
+            ],
+            "fulfillment_method": draft.fulfillment_method,
+            "delivery_zone": (
+                _zone_label(draft.delivery_zone, "en")
+                if lang == "en"
+                else draft.delivery_zone
+            ),
+            "zone_fee_jod": f"{zone_fee_jod:.2f}" if zone_fee_jod is not None else None,
+            "delivery_address": draft.delivery_address,
+            "requested_time": (
+                format_slot_display(draft.requested_datetime, lang=lang)
+                if draft.requested_datetime
+                else " ".join(
+                    x for x in (draft.requested_date_raw, draft.requested_time_raw) if x
+                )
+            ),
+            "customer_name": draft.customer_name if draft.has_valid_customer_name() else None,
+            "cake_inscription": draft.cake_inscription if draft.requires_cake_inscription() else None,
+            "extra_context": extra_context.strip(),
+            "rule": (
+                f"Reply in {'English' if lang == 'en' else 'warm, smart Jordanian Arabic'}. "
+                "If saved_summary is non-empty, acknowledge the captured details cleanly and concisely, "
+                "include extra_context if non-empty, and ask ONLY for target_slot (equivalent to question_to_ask). "
+                "Use at most ONE question mark, never re-ask anything already in saved_summary, "
+                "never invent prices, and never confirm the order."
+            ),
+        }
+        try:
+            candidate = self._generate_reply(
+                purpose=f"Smart, natural slot-filling reply asking only for {decision.target_slot}",
+                raw_customer_text=raw_customer_text or decision.message,
+                verified_facts=verified_facts,
+                fallback_reply=fallback_reply,
+                allow_welcome=False,
+                chat_history=chat_history,
+            )
+        except RuntimeError:
+            return fallback_reply
+
+        q_char = "?" if lang == "en" else "؟"
+        if candidate.count(q_char) > 1 or (
+            draft.has_valid_customer_name()
+            and include_ack
+            and ack
+            and str(draft.customer_name) not in candidate
+        ):
+            return fallback_reply
+        return candidate
+
+    def format_validation_reply(
+        self,
+        *,
+        error_code: str,
+        reason_ar: str,
+        reason_en: str,
+        lang: Literal["ar", "en"],
+        raw_customer_text: str,
+        draft: OrderDraft,
+        today_display: str,
+        current_time_hhmm: str,
+        operating_hours: str = "08:00 - 20:00",
+        suggested_slots: list[dict[str, Any]] | None = None,
+        item_prices: dict[str, float] | None = None,
+        zone_fee_jod: float | None = None,
+        chat_history: list[dict[str, str]] | None = None,
+    ) -> str:
+        """Render a smart, logical explanation when customer date/quantity/data fails validation."""
+        reason = reason_en if lang == "en" else reason_ar
+        ack = self._acknowledge_captured_summary(
+            draft, zone_fee_jod=zone_fee_jod, item_prices=item_prices, lang=lang
+        )
+        alt_strs = [
+            format_slot_display(str(s.get("slot_start") or ""), lang=lang)
+            for s in (suggested_slots or [])[:3]
+            if s.get("slot_start")
+        ]
+        blocks: list[str] = []
+        if ack:
+            blocks.append(ack)
+        blocks.append(reason)
+        if alt_strs:
+            header = (
+                "Suggested alternative times:"
+                if lang == "en"
+                else "المواعيد البديلة المتاحة عندنا:"
+            )
+            blocks.append(header + "\n" + "\n".join(f"{i}) {a}" for i, a in enumerate(alt_strs, 1)))
+        fallback_reply = "\n\n".join(blocks).strip()
+
+        if not self._has_any_llm():
+            return fallback_reply
+
+        verified_facts: dict[str, Any] = {
+            "reply_language": lang,
+            "validation_error": error_code,
+            "reason": reason,
+            "today_date": today_display,
+            "current_time_amman": current_time_hhmm,
+            "operating_hours": operating_hours,
+            "saved_summary": ack,
+            "oven_slot_available": False if error_code != "invalid_quantity" else None,
+            "suggested_slots": alt_strs,
+            "rule": (
+                f"Reply in {'English' if lang == 'en' else 'smart, logical Jordanian Arabic'}. "
+                "Briefly acknowledge any valid saved_summary details, clearly explain WHY the customer's "
+                "input has a logical issue using exact facts (reason, today_date, current_time_amman, operating_hours), "
+                "offer suggested_slots if non-empty, and ask clearly for the corrected value. Never invent dates or prices."
+            ),
+        }
+        try:
+            return self._generate_reply(
+                purpose="Smart, logical validation clarification for invalid date/time/quantity",
+                raw_customer_text=raw_customer_text,
+                verified_facts=verified_facts,
+                fallback_reply=fallback_reply,
+                allow_welcome=False,
+                chat_history=chat_history,
+            )
+        except RuntimeError:
+            return fallback_reply
 
     def format_menu_catalog_reply(
         self,
@@ -557,12 +716,20 @@ class System2Responder:
                     delivery_line += f"\nAddress: {card.delivery_address}"
                 blocks.append(delivery_line)
             if card.oven_slot:
-                slot_txt = format_slot_display(card.oven_slot.requested_slot_start, lang="en")
+                slot_val = (
+                    card.oven_slot.customer_requested_at or card.oven_slot.requested_slot_start
+                )
+                slot_txt = format_slot_display(slot_val, lang="en")
                 if not card.oven_slot.available:
-                    hours = int(card.oven_slot.min_lead_hours_required)
-                    blocks.append(
-                        f"Requested time: {slot_txt}\nThis needs at least {hours}h prep time."
-                    )
+                    if not card.oven_slot.lead_time_ok:
+                        hours = int(card.oven_slot.min_lead_hours_required)
+                        blocks.append(
+                            f"Requested time: {slot_txt}\nThis needs at least {hours}h prep time."
+                        )
+                    else:
+                        blocks.append(
+                            f"Requested time: {slot_txt}\nOven schedule is currently full at this time."
+                        )
                     alt_strs = [
                         format_slot_display(str(s.get("slot_start") or ""), lang="en")
                         for s in card.oven_slot.suggested_slots[:3]
@@ -606,12 +773,20 @@ class System2Responder:
                     delivery_line += f"\nالعنوان: {card.delivery_address}"
                 blocks.append(delivery_line)
             if card.oven_slot:
-                slot_txt = format_slot_display(card.oven_slot.requested_slot_start, lang="ar")
+                slot_val = (
+                    card.oven_slot.customer_requested_at or card.oven_slot.requested_slot_start
+                )
+                slot_txt = format_slot_display(slot_val, lang="ar")
                 if not card.oven_slot.available:
-                    hours_txt = format_hours_ar(card.oven_slot.min_lead_hours_required)
-                    blocks.append(
-                        f"الموعد المطلوب: {slot_txt}\nالتحضير يحتاج {hours_txt} على الأقل."
-                    )
+                    if not card.oven_slot.lead_time_ok:
+                        hours_txt = format_hours_ar(card.oven_slot.min_lead_hours_required)
+                        blocks.append(
+                            f"الموعد المطلوب: {slot_txt}\nالتحضير يحتاج {hours_txt} على الأقل."
+                        )
+                    else:
+                        blocks.append(
+                            f"الموعد المطلوب: {slot_txt}\nجدول الفرن مشغول بهذا الوقت."
+                        )
                     alt_strs = [
                         format_slot_display(str(s.get("slot_start") or ""), lang="ar")
                         for s in card.oven_slot.suggested_slots[:3]
@@ -663,8 +838,12 @@ class System2Responder:
             if card.oven_slot
             else None,
             "oven_slot_available": bool(card.oven_slot.available) if card.oven_slot else True,
+            "lead_time_ok": bool(card.oven_slot.lead_time_ok) if card.oven_slot else True,
             "requested_slot": format_slot_display(
-                card.oven_slot.requested_slot_start if card.oven_slot else "", lang=lang
+                (card.oven_slot.customer_requested_at or card.oven_slot.requested_slot_start)
+                if card.oven_slot
+                else "",
+                lang=lang,
             ),
             "suggested_slots": [
                 format_slot_display(str(s.get("slot_start") or ""), lang=lang)
@@ -769,7 +948,9 @@ class System2Responder:
             else (decision.edited_deposit_jod or 0.0)
         )
         slot_str = decision.edited_slot_start or (
-            card.oven_slot.requested_slot_start if card.oven_slot else ""
+            (card.oven_slot.customer_requested_at or card.oven_slot.requested_slot_start)
+            if card.oven_slot
+            else ""
         )
         order_ref = display_order_ref(card.existing_order_id or card.approval_id)
         slot_txt = format_slot_display(slot_str, lang=lang)
