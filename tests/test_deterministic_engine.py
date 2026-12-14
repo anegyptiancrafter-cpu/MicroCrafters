@@ -21,7 +21,8 @@ def test_arabic_normalization_and_menu_matching() -> None:
         PROJECT_ROOT / "data" / "menu_catalog.json",
         PROJECT_ROOT / "data" / "delivery_zones.json",
     )
-    assert len(matcher.catalog) == 40
+    assert len(matcher.catalog) == 12
+    assert len({item.category for item in matcher.catalog}) == 3
     assert normalize_arabic("كِيكَة شُوكُو") == "كيكه شوكولاته"
 
     cake = matcher.match_item(ExtractedItem(raw_name="كيكة شوكو لعشرين نفر", quantity=1, servings=20))
@@ -31,7 +32,7 @@ def test_arabic_normalization_and_menu_matching() -> None:
 
     kunafa = matcher.match_item(ExtractedItem(raw_name="صواني كنافة", quantity=2))
     assert kunafa is not None
-    assert kunafa.item_id == "KUNAFA-KHISHNA-TRAY"
+    assert kunafa.item_id == "KUNAFA-NABULSI-TRAY"
 
     maamoul = matcher.match_item(ExtractedItem(raw_name="معمول بالتمر", quantity=1))
     assert maamoul is not None
@@ -98,15 +99,19 @@ def test_off_catalog_dishes_never_resolve_to_a_catalog_sku() -> None:
 def test_catalog_and_dialect_variants_still_match_after_strict_floor() -> None:
     matcher = _catalog_matcher()
     cases = {
-        "كنافه ناعمه": "KUNAFA-NAEMA-TRAY",
-        "صواني كنافة": "KUNAFA-KHISHNA-TRAY",
+        "كنافه ناعمه": "KUNAFA-NABULSI-TRAY",
+        "صواني كنافة": "KUNAFA-NABULSI-TRAY",
         "كيكه شوكو": "CAKE-CHOC-20",
         "كيك شوكو 20": "CAKE-CHOC-20",
-        "كيكة ريد فيلفت": "CAKE-REDV-20",
+        "كيكة ريد فيلفت": "CAKE-REDV-15",
+        "كيكة لوتس": "CAKE-LOTUS-15",
+        "سان سيباستيان": "CHEESE-SAN-SEB",
         "معمول بالتمر": "MAMOOL-DATE-KG",
         "بقلاوة فستق": "BAKLAVA-PIST-KG",
-        "مقلوبة دجاج": "MAQLUBA-CHICK-6",
-        "بسبوسة": "HARISA-TRAY",
+        "وربات بالقشطة": "WARBAT-CREAM-TRAY",
+        "فطاير مشكلة": "FATAYER-MIX-30",
+        "ورق عنب": "DAWALI-POT-KG",
+        "سدر منسف": "MANSAF-JAMEED-6",
         "مسخن": "MUSAKHAN-ROLLS-24",
     }
     for raw, expected_id in cases.items():
@@ -124,8 +129,8 @@ def test_bom_inventory_expansion_and_shortage() -> None:
         PROJECT_ROOT / "data" / "delivery_zones.json",
     )
     inv = InventoryEngine.from_file(PROJECT_ROOT / "data" / "recipes_bom.json")
-    assert len(inv.ingredients_meta) == 60
-    assert len(inv.recipes) == 40
+    assert len(inv.ingredients_meta) == 40
+    assert len(inv.recipes) == 12
 
     pist_baklava = matcher.match_item(ExtractedItem(raw_name="بقلاوة فستق", quantity=30))
     assert pist_baklava is not None

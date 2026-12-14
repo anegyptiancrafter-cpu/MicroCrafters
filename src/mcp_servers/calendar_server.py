@@ -201,7 +201,14 @@ _CACHE_LOCK = threading.Lock()
 
 def _backend() -> CalendarBackend:
     s = get_active_settings()
-    key = (str(s.sqlite_db_path), s.google_calendar_id, s.google_service_account_json)
+    key = (
+        str(s.sqlite_db_path),
+        s.database_url,
+        s.google_calendar_id,
+        s.google_service_account_json,
+        s.max_oven_units_per_slot,
+        s.local_fallback,
+    )
     backend = _BACKEND_CACHE.get(key)
     if backend is None:
         with _CACHE_LOCK:

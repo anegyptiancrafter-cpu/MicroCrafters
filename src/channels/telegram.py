@@ -29,6 +29,7 @@ from src.config import Settings
 from src.mcp_servers.telegram_server import (
     TelegramBackend,
     TelegramConflictError,
+    set_telegram_transport,
 )
 from src.observability.tracing import redact_secrets
 from src.tenancy import (
@@ -59,6 +60,8 @@ class TelegramAdapter:
     ) -> None:
         self.engine = engine
         self.settings = settings
+        if transport is not None:
+            set_telegram_transport(transport)
         self.backend = TelegramBackend(settings, transport=transport)
         self.privacy = PseudonymService(engine.nodes.ledger, settings)
         self._chat_locks: dict[str, asyncio.Lock] = {}
@@ -234,6 +237,10 @@ class TelegramAdapter:
 
         # 5. Check pending Owner ForceReply edit flow
         text = str(msg.get("text") or "").strip()
+        if is_owner and text.startswith("/"):
+            cmd_head = text.split(maxsplit=1)[0].lower().split("@")[0]
+            if cmd_head in {"/reset", "/forget", "/cancel"}:
+                self.engine.nodes.ledger.delete_runtime_kv(f"tg_pending_edit:{raw_sender_id}")
         if is_owner and text and not text.startswith("/"):
             pending_edit_approval = self.engine.nodes.ledger.get_runtime_kv(
                 f"tg_pending_edit:{raw_sender_id}"

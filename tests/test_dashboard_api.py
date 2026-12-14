@@ -65,7 +65,7 @@ def test_reads_menu_inventory_summary(tmp_path: Path) -> None:
     with TestClient(create_app(_settings(tmp_path))) as client:
         headers = _auth(client)
         menu = client.get("/api/dashboard/menu").json()
-        assert len(menu) >= 20 and {"item_id", "price_jod", "name_ar"} <= set(menu[0])
+        assert len(menu) == 12 and {"item_id", "price_jod", "name_ar", "description_ar"} <= set(menu[0])
         inv = client.get("/api/dashboard/inventory", headers=headers).json()
         assert inv and {"ingredient_id", "status", "available_qty"} <= set(inv[0])
         s = client.get("/api/dashboard/summary", headers=headers).json()
@@ -88,7 +88,7 @@ def test_order_through_dashboard_chat_then_approve(tmp_path: Path) -> None:
         ).json()
         card = t2["approval_card"]
         assert card and card["card_type"] == "order"
-        assert card["lines"][0]["item_id"] == "KUNAFA-NAEMA-TRAY"
+        assert card["lines"][0]["item_id"] == "KUNAFA-NABULSI-TRAY"
         assert card["pricing"]["total_jod"] == 30.0 and card["pricing"]["deposit_required_jod"] == 9.0
         assert card["inventory"]["sufficient"] is True and card["oven_slot"]["available"] is True
 

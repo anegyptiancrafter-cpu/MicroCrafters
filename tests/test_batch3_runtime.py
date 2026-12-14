@@ -106,7 +106,7 @@ def test_trace_broadcaster_unsubscribe_lru_and_event_cap() -> None:
 
     for i in range(broadcaster.MAX_THREAD_HISTORIES + 50):
         broadcaster.emit(
-            event_type="tool_called",
+            event_type="order_computed",
             thread_id=f"thread-{i}",
             run_id="r",
             plan_id="p",
@@ -116,7 +116,7 @@ def test_trace_broadcaster_unsubscribe_lru_and_event_cap() -> None:
 
     for _ in range(broadcaster.MAX_EVENTS_PER_THREAD + 20):
         broadcaster.emit(
-            event_type="tool_called",
+            event_type="order_computed",
             thread_id="thread-cap",
             run_id="r",
             plan_id="p",
@@ -167,20 +167,21 @@ async def test_gateway_catalog_cache_invalidates_on_mtime(tmp_path: Path, monkey
 
 
 @pytest.mark.asyncio
-async def test_tool_registry_match_menu_uses_authoritative_in_memory_matcher(tmp_path: Path) -> None:
+async def test_menu_matcher_uses_in_memory_cache_without_mcp_roundtrip(tmp_path: Path) -> None:
     engine = await _engine(tmp_path)
 
     async def _boom() -> list[dict[str, Any]]:
-        raise AssertionError("match_menu must not re-read the catalog over MCP")
+        raise AssertionError("in-memory menu_matcher must not call MCP on item match")
 
     engine.nodes.gateway.read_menu_catalog = _boom  # type: ignore[method-assign]
     try:
-        res = await engine.nodes.tool_registry.invoke(
-            "match_menu",
-            {"items": [ExtractedItem(raw_name="كنافة ناعمة", quantity=2.0).model_dump()]},
+        matched, unmatched = engine.nodes.menu_matcher.match_items(
+            [ExtractedItem(raw_name="كنافة ناعمة", quantity=2.0)]
         )
-        assert res["matched_lines"]
-        assert res["matched_lines"][0]["quantity"] == 2.0
+        assert not unmatched
+        assert len(matched) == 1
+        assert matched[0].item_id == "KUNAFA-NABULSI-TRAY"
+        assert matched[0].quantity == 2.0
     finally:
         await engine.shutdown()
 
@@ -234,28 +235,8 @@ async def test_watchdog_wall_clock_bounds_slow_extraction(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_mandatory_skeleton_dispatches_three_tools_in_parallel(tmp_path: Path) -> None:
+async def test_deterministic_order_computes_pricing_bom_and_oven_slot(tmp_path: Path) -> None:
     engine = await _engine(tmp_path)
-    barrier = asyncio.Barrier(3)
-    armed = {"on": False}
-    original_invoke = engine.nodes.tool_registry.invoke
-    original_skeleton = engine.nodes.executor.enforce_mandatory_skeleton
-    skeleton_tools = {"price_order", "check_bom", "find_oven_slots"}
-
-    async def invoke_with_barrier(name: str, args: dict[str, Any]) -> Any:
-        if armed["on"] and name in skeleton_tools:
-            await asyncio.wait_for(barrier.wait(), timeout=2.0)
-        return await original_invoke(name, args)
-
-    async def armed_skeleton(*args: Any, **kwargs: Any) -> Any:
-        armed["on"] = True
-        try:
-            return await original_skeleton(*args, **kwargs)
-        finally:
-            armed["on"] = False
-
-    engine.nodes.tool_registry.invoke = invoke_with_barrier  # type: ignore[method-assign]
-    engine.nodes.executor.enforce_mandatory_skeleton = armed_skeleton  # type: ignore[method-assign]
     try:
         echo = await engine.process_message(
             thread_id="skeleton-parallel",
@@ -272,6 +253,8 @@ async def test_mandatory_skeleton_dispatches_three_tools_in_parallel(tmp_path: P
         )
         assert res["interrupted"] is True
         assert res["pricing"]["total_jod"] > 0
+        assert res["inventory_check"] is not None
+        assert res["oven_slot"] is not None
     finally:
         await engine.shutdown()
 

@@ -157,20 +157,6 @@ class InvoiceBackend:
 
         y -= 108
 
-        # Allergy alert banner if present
-        if req.allergy_notes:
-            c.setFillColor(colors.HexColor("#FDECEA"))
-            c.setStrokeColor(colors.HexColor("#C62828"))
-            c.roundRect(margin_x, y - 28, width - 2 * margin_x, 30, 4, fill=1, stroke=1)
-            c.setFillColor(colors.HexColor("#B71C1C"))
-            c.setFont(font_name, 10)
-            c.drawRightString(
-                right_x - 10,
-                y - 18,
-                shape_ar(f"تنبيه حساسية ومكونات معتمد: {req.allergy_notes}"),
-            )
-            y -= 44
-
         # Table header
         c.setFillColor(colors.HexColor("#8D4925"))
         c.rect(margin_x, y - 24, width - 2 * margin_x, 24, fill=1, stroke=0)
@@ -265,7 +251,13 @@ _CACHE_LOCK = threading.Lock()
 
 def _backend() -> InvoiceBackend:
     s = get_active_settings()
-    key = (str(s.invoice_output_dir), s.bakery_name_ar, s.bakery_name_en)
+    key = (
+        str(s.invoice_output_dir),
+        str(s.sqlite_db_path),
+        s.database_url,
+        s.bakery_name_ar,
+        s.bakery_name_en,
+    )
     backend = _BACKEND_CACHE.get(key)
     if backend is None:
         with _CACHE_LOCK:

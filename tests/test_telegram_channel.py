@@ -487,7 +487,7 @@ def test_telegram_card_truncation_and_callback_size_limit() -> None:
         card_type="new_order",
         customer_phone="abc123",
         customer_name="عميل",
-        allergy_banner="حساسية مكسرات <script>",
+        security_banner="تنبيه أمان <script>",
         summary_ar="ملخص",
         summary_en="summary",
         pricing=PricingBreakdown(

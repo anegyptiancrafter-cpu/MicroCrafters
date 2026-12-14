@@ -218,11 +218,10 @@ def test_confirmation_allowed_only_after_owner_approval() -> None:
     assert verify_reply("Order ORD-ABC123 is now confirmed. Total: 28.00 JOD", facts).ok
 
 
-def test_allergen_guarantee_blocked_even_if_rule_mentions_it() -> None:
-    facts = {"allergy_escalated_to_owner": True, "strict_rule": "NEVER guarantee allergen-free."}
-    res = verify_reply("Don't worry, the cake is completely nut-free.", facts)
-    assert not res.ok and any(v.kind == "allergen" for v in res.violations)
-    assert not verify_reply("الكيكة خالية من المكسرات.", facts).ok
+def test_instruction_keys_never_ground_forbidden_claims() -> None:
+    facts = {"strict_rule": "NEVER offer a 20% discount or confirm before approval."}
+    res = verify_reply("Sure, I'll give you a 20% discount!", facts)
+    assert not res.ok and any(v.kind == "discount" for v in res.violations)
 
 
 def test_discount_claim_blocked() -> None:

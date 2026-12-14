@@ -144,5 +144,7 @@ def test_primary_provider_gemini_and_list_style_env_names(tmp_path: Path) -> Non
 
 def test_serverless_keeps_local_paths_under_tmp(tmp_path: Path) -> None:
     s = _settings(tmp_path, serverless=True, database_url="postgresql://x", sqlite_db_path="data/runtime/m.db")
-    assert str(s.sqlite_db_file).startswith("/tmp/wasla/")
-    assert str(s.checkpoint_db_file).startswith("/tmp/wasla/")
+    assert s.sqlite_db_path.startswith("/tmp/wasla/")
+    assert s.checkpoint_db_path.startswith("/tmp/wasla/")
+    assert "/tmp/wasla/" in s.sqlite_db_file.as_posix()
+    assert "/tmp/wasla/" in s.checkpoint_db_file.as_posix()

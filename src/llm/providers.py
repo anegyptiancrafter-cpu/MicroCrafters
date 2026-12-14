@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -44,6 +45,11 @@ _JSON_MODE_ERR_MARKERS = (
 )
 # Per-credential auth failure cache so an invalid key fails fast instead of repeating 401s every turn.
 _AUTH_DISABLED_UNTIL: dict[str, float] = {}
+
+
+def clear_llm_auth_cache() -> None:
+    """Clear per-credential LLM auth cooldown cache (e.g. after key rotation or settings switch)."""
+    _AUTH_DISABLED_UNTIL.clear()
 
 
 def set_cloudflare_transport(transport: httpx.BaseTransport | None) -> None:
@@ -240,7 +246,8 @@ class _OpenAICompatClient:
 
     @property
     def _auth_cache_key(self) -> str:
-        return f"{self.provider_name}:{self.endpoint}:{self.api_key[:8]}"
+        key_hash = hashlib.sha256((self.api_key or "").encode("utf-8")).hexdigest()[:16]
+        return f"{self.provider_name}:{self.endpoint}:{key_hash}"
 
     def _is_auth_cooled_down(self) -> bool:
         until = _AUTH_DISABLED_UNTIL.get(self._auth_cache_key, 0.0)

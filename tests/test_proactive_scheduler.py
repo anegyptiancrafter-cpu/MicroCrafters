@@ -163,10 +163,10 @@ async def test_low_stock_trigger_on_bom_deduction_drafts_hitl_card(tmp_path: Pat
         sched = ProactiveScheduler(engine, settings)
         engine.nodes.executor.on_bom_deducted = lambda ded: sched.low_stock_trigger(deduct_response=ded)
 
-        # Lower ING-03 (Fine Semolina, reorder_threshold=5.0) near threshold so 2 trays kunafa drops stock below 5.0
+        # Lower ING-05 (Nabulsi Kataifi Pastry, reorder_threshold=4.0) near threshold so 2 trays kunafa drops stock below 4.0
         with contextlib.closing(sqlite3.connect(settings.sqlite_db_path)) as conn, conn:
             conn.execute(
-                "UPDATE inventory_stock SET available_qty = 5.2 WHERE ingredient_id = 'ING-03'"
+                "UPDATE inventory_stock SET available_qty = 4.5 WHERE ingredient_id = 'ING-05'"
             )
 
         echo_turn = await engine.process_message(

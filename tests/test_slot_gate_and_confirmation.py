@@ -15,8 +15,6 @@ from contracts.schemas import (
     OrderDraftItem,
     PricingBreakdown,
 )
-from src.agent.policy_gate import AgentPlan, PlanStep, SubGoal
-from src.agent.trace import WatchdogTracker
 from src.config import PROJECT_ROOT, Settings
 from src.engine.menu_matcher import MenuMatcher
 from src.engine.slot_gate import (
@@ -49,10 +47,8 @@ def _settings(tmp_path: Path) -> Settings:
         invoice_output_dir=str(tmp_path / "invoices"),
         local_fallback=True,
         strict_live_ai=False,
-        system1_backend="rule",
         coarena_api_key="",
         gemini_api_key="",
-        openjev_api_key="",
         cloudflare_account_id="",
         cloudflare_api_token="",
         telegram_bot_token="",
@@ -504,7 +500,7 @@ async def test_cake_inscription_none_sentinel_and_non_cake_skip(tmp_path: Path) 
     non_cake_draft = OrderDraft(
         items=[
             OrderDraftItem(
-                sku="KUNAFA-KHISHNA-TRAY",
+                sku="KUNAFA-NABULSI-TRAY",
                 name_ar="صينية كنافة خشنة",
                 name_en="Coarse Kunafa Tray",
                 quantity=2.0,
@@ -741,7 +737,7 @@ async def test_mid_order_fast_inquiry_preserves_draft_and_resumes_slot(tmp_path:
         await engine.shutdown()
 
 
-def test_compute_summary_hash_deterministic_ignores_key_order() -> None:
+def test_compute_summary_hash_deterministic() -> None:
     d1 = OrderDraft(
         items=[
             OrderDraftItem(
@@ -751,7 +747,6 @@ def test_compute_summary_hash_deterministic_ignores_key_order() -> None:
                 quantity=1.0,
                 quantity_explicit=True,
                 is_custom_cake=True,
-                allergy_exclusions=["pistachio", "walnut"],
             )
         ],
         quantity_explicit=True,
@@ -763,13 +758,7 @@ def test_compute_summary_hash_deterministic_ignores_key_order() -> None:
         customer_name="ريم",
         cake_inscription=CAKE_INSCRIPTION_NONE,
     )
-    d2 = d1.model_copy(
-        update={
-            "items": [
-                d1.items[0].model_copy(update={"allergy_exclusions": ["walnut", "pistachio"]})
-            ]
-        }
-    )
+    d2 = d1.model_copy(deep=True)
     p = PricingBreakdown(
         subtotal_jod=32.0,
         delivery_fee_jod=3.5,
@@ -782,63 +771,6 @@ def test_compute_summary_hash_deterministic_ignores_key_order() -> None:
     h2 = compute_order_summary_hash(d2, p)
     assert h1 == h2
     assert len(h1) == 24
-
-
-@pytest.mark.asyncio
-async def test_executor_hydrates_omitted_llm_step_args_for_price_and_bom(tmp_path: Path) -> None:
-    cfg = _settings(tmp_path)
-    eng = MicroCraftWorkflowEngine(cfg)
-    await eng.startup()
-    try:
-        plan = AgentPlan(
-            plan_id="plan-implicit-1",
-            goal="Order cake with omitted downstream args",
-            sub_goals=[SubGoal(id="sg-1", kind="order", description="1 cake", phase="ORDER_BUILD")],
-            steps=[
-                PlanStep(
-                    id="1",
-                    tool="match_menu",
-                    args={
-                        "items": [{"raw_name": "كيكة شوكولاتة", "quantity": 1, "quantity_explicit": True}],
-                        "query_text": "بدي 1 كيكة شوكولاتة",
-                    },
-                    why="Match menu item",
-                ),
-                PlanStep(
-                    id="2",
-                    tool="lookup_zone_fee",
-                    args={"zone_query": "عبدون"},
-                    why="Lookup delivery zone",
-                ),
-                PlanStep(
-                    id="3",
-                    tool="price_order",
-                    args={},
-                    why="Calculate deterministic total",
-                    depends_on=["1", "2"],
-                ),
-                PlanStep(
-                    id="4",
-                    tool="check_bom",
-                    args={},
-                    why="Verify BOM",
-                    depends_on=["3"],
-                ),
-            ],
-            model_used="test_live_llm_sim",
-        )
-        outputs = await eng.nodes.executor.execute_plan_steps(
-            plan=plan,
-            thread_id="implicit-args-1",
-            run_id="run-implicit-1",
-            customer_ref="0790000216",
-            is_owner=False,
-            watchdog=WatchdogTracker(cfg),
-        )
-        assert outputs["3"]["total_jod"] == 35.5
-        assert "sufficient" in outputs["4"]
-    finally:
-        await eng.shutdown()
 
 
 def test_coarena_primary_provider_deepseek_think_stripping_and_extraction(tmp_path: Path) -> None:

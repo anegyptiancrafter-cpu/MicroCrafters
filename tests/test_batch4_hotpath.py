@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -77,8 +76,8 @@ def test_numeric_grounding_still_accepts_dates_times_and_rejects_fabrications() 
 
 
 @pytest.mark.asyncio
-async def test_invalid_plan_patch_is_rejected_and_never_applied(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_hitl_recompute_only_updates_card_deterministically(
+    tmp_path: Path,
 ) -> None:
     engine = MicroCraftWorkflowEngine(_settings(tmp_path))
     await engine.startup()
@@ -98,12 +97,8 @@ async def test_invalid_plan_patch_is_rejected_and_never_applied(
         )
         assert turn["interrupted"] is True
         v1 = turn["approval_card"]
-        v1_qty = v1["lines"][0]["quantity"]
+        assert v1["lines"][0]["quantity"] == 2.0
 
-        def boom(*_args: Any, **_kwargs: Any) -> Any:
-            raise ValueError("invalid patch operation")
-
-        monkeypatch.setattr("src.graph.nodes.apply_plan_patch", boom)
         claimed, res = await resume_hitl_decision(
             engine,
             "patch-reject",
@@ -116,11 +111,8 @@ async def test_invalid_plan_patch_is_rejected_and_never_applied(
         )
         assert claimed is True
         assert res["interrupted"] is True
-        assert res["approval_card"]["lines"][0]["quantity"] == v1_qty
-
-        events = [
-            r.event_type for r in engine.nodes.ledger.get_thread_records("patch-reject")
-        ]
-        assert "plan_patch_rejected" in events
+        assert res["approval_card"]["lines"][0]["quantity"] == 3.0
+        assert res["approval_card"]["card_version"] == 2
+        assert res["order_record"] is None
     finally:
         await engine.shutdown()

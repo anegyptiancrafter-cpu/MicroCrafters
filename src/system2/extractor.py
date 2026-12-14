@@ -107,14 +107,10 @@ SERVINGS_WORDS: dict[str, int] = {
 }
 
 ITEM_KEYWORDS: list[tuple[str, str]] = [
-    ("كيكه شوكولاته خاليه من الجلوتين", "cake"),
-    ("كيكه بدون جلوتين", "cake"),
-    ("كيكه جلوتين فري", "cake"),
     ("كيكه ريد فيلفت", "cake"),
     ("ريد فيلفت", "cake"),
-    ("كيكه فستق", "cake"),
     ("كيكه لوتس", "cake"),
-    ("كيكه فانيلا", "cake"),
+    ("لوتس بيسكوف", "cake"),
     ("كيكه بالشوكولاته", "cake"),
     ("كيكه بالشوكو", "cake"),
     ("كيكه شوكولاته", "cake"),
@@ -124,110 +120,71 @@ ITEM_KEYWORDS: list[tuple[str, str]] = [
     ("كيك شوكو", "cake"),
     ("سان سيباستيان", "cake"),
     ("تشيز كيك", "cake"),
-    ("تيراميسو", "tray"),
-    ("تراميسو", "tray"),
-    ("براونيز", "box"),
     ("معمول بالتمر", "kg"),
     ("معمول تمر", "kg"),
-    ("معمول بالجوز", "kg"),
-    ("معمول جوز", "kg"),
-    ("معمول بالفستق", "kg"),
-    ("معمول فستق", "kg"),
-    ("معمول مشكل", "kg"),
+    ("معمول عجوه", "kg"),
     ("معمول", "kg"),
+    ("كنافه نابلسيه", "tray"),
     ("كنافه ناعمه", "tray"),
     ("كنافه خشنه", "tray"),
     ("صواني كنافه", "tray"),
     ("صينيه كنافه", "tray"),
     ("كنافه", "tray"),
+    ("بقلاوه فستق", "kg"),
     ("بقلاوه", "kg"),
-    ("هريسه", "tray"),
+    ("وربات بالقشطه", "tray"),
+    ("وربات قشطه", "tray"),
     ("وربات", "tray"),
-    ("غريبه", "kg"),
-    ("برازق", "kg"),
-    ("قطايف", "box"),
-    ("سينابون", "box"),
-    ("كوكيز", "box"),
-    ("كب كيك", "box"),
-    ("مافن", "box"),
+    ("معجنات مشكله", "tray"),
+    ("صينيه معجنات", "tray"),
     ("معجنات", "tray"),
-    ("صفيحه", "tray"),
-    ("سمبوسك", "tray"),
-    ("كبه بالصينيه", "tray"),
-    ("كبه مقليه", "tray"),
-    ("كبه", "tray"),
     ("ورق دوالي", "tray"),
     ("محشي ورق عنب", "tray"),
     ("ورق عنب", "tray"),
     ("يلنجي", "tray"),
     ("دوالي", "tray"),
-    ("محشي", "tray"),
     ("مسخن رولات", "tray"),
     ("رولات مسخن", "tray"),
-    ("مسخن طابون", "tray"),
     ("مسخن", "tray"),
+    ("منسف جميد", "tray"),
     ("منسف", "tray"),
-    ("مقلوبه", "tray"),
-    ("شيشبرك", "tray"),
-    ("كفته بالطحينيه", "tray"),
-    ("كفته بالبندوره", "tray"),
-    ("كفته", "tray"),
-    ("ساوردو", "piece"),
     # English & Arabizi variants (longest/specific first)
-    ("gluten-free almond chocolate cake", "cake"),
-    ("gluten free chocolate cake", "cake"),
-    ("gluten-free chocolate cake", "cake"),
+    ("belgian chocolate celebration cake", "cake"),
     ("belgian chocolate cake", "cake"),
-    ("home chocolate cake", "cake"),
     ("chocolate cake", "cake"),
     ("cake shoko", "cake"),
-    ("vanilla cream celebration cake", "cake"),
-    ("vanilla cake", "cake"),
     ("red velvet cream cheese cake", "cake"),
     ("red velvet cake", "cake"),
     ("red velvet", "cake"),
-    ("pistachio rose cake", "cake"),
-    ("pistachio cake", "cake"),
     ("lotus biscoff caramel cake", "cake"),
     ("lotus cake", "cake"),
+    ("lotus biscoff", "cake"),
+    ("san sebastian burnt cheesecake", "cake"),
     ("san sebastian cheesecake", "cake"),
     ("san sebastian", "cake"),
     ("cheesecake", "cake"),
-    ("tiramisu", "tray"),
-    ("brownies", "box"),
     ("maamoul biltamer", "kg"),
+    ("ajwa date maamoul", "kg"),
     ("date maamoul", "kg"),
     ("maamoul date", "kg"),
-    ("walnut maamoul", "kg"),
-    ("maamoul walnut", "kg"),
-    ("pistachio maamoul", "kg"),
-    ("maamoul pistachio", "kg"),
-    ("assorted maamoul", "kg"),
     ("maamoul", "kg"),
+    ("nabulsi kunafa", "tray"),
+    ("nabulsi cheese kunafa", "tray"),
     ("knafeh", "tray"),
     ("kunafa", "tray"),
+    ("pistachio baklava", "kg"),
     ("baklava", "kg"),
-    ("harissa", "tray"),
+    ("cream warbat", "tray"),
     ("warbat", "tray"),
-    ("ghraybeh", "kg"),
-    ("barazek", "kg"),
-    ("qatayef", "box"),
-    ("cinnamon rolls", "box"),
-    ("cookies", "box"),
-    ("cupcakes", "box"),
-    ("muffins", "box"),
+    ("assorted fatayer", "tray"),
     ("fatayer", "tray"),
-    ("sfeeha", "tray"),
-    ("sambousek", "tray"),
-    ("kibbeh", "tray"),
+    ("stuffed vine leaves", "tray"),
     ("vine leaves", "tray"),
     ("dawali", "tray"),
+    ("musakhan rolls", "tray"),
     ("musakhan", "tray"),
+    ("jordanian mansaf", "tray"),
     ("mansaf", "tray"),
-    ("maqluba", "tray"),
-    ("shishbarak", "tray"),
-    ("kafta", "tray"),
-    ("sourdough", "piece"),
 ]
 
 _AMBIGUOUS_GENERIC_RE = re.compile(
@@ -319,7 +276,7 @@ STRICT SECURITY & ACCURACY RULES:
 3. NEVER calculate prices, totals, deposits, decide order completeness, or author follow-up questions.
 4. AMBIGUITY OVER GUESSING: If the customer gives a generic category without flavor/variant (e.g., "عاوز كيكة", "I want a cake", "عاوز حلويات", "I want sweets"), keep items=[] and set ambiguous_item_query to that generic phrase. NEVER pick a specific SKU!
 5. Extract ONLY slots explicitly present or corrected in the latest customer message:
-   - items (with quantity, quantity_explicit=false if ambiguous mass/plural without count, servings, custom_inscription, allergy_exclusions)
+   - items (with quantity, quantity_explicit=false if ambiguous mass/plural without count, servings, custom_inscription)
    - delivery_mode ("delivery" | "pickup" | "unknown"), delivery_zone_raw (ANY area/city named by customer, even if unlisted), delivery_address_notes (street/building/floor/landmark)
    - requested_date_raw, requested_time_raw, customer_name, customer_phone
    - cake_inscription ("NONE" when customer says no writing / بدون كتابة / لا while awaiting cake_inscription)
@@ -338,7 +295,6 @@ class _GeminiExtractedItemSchema(BaseModel):
     servings: int | None = None
     custom_inscription: str | None = None
     notes: str | None = None
-    allergy_exclusions: list[str] = Field(default_factory=list)
 
 
 class _GeminiExtractionSchema(BaseModel):
@@ -494,7 +450,7 @@ class System2Extractor:
         # Deterministic item safety net: never miss a known catalog item when the LLM returns items=[]
         if not clean_items and not frustrated_turn:
             det_items, _ = self._extract_items_with_self_correction(
-                text_digits, inscription=None, exclusions=[]
+                text_digits, inscription=None
             )
             if det_items:
                 clean_items = det_items
@@ -960,7 +916,6 @@ class System2Extractor:
                     servings=servings,
                     custom_inscription=item.custom_inscription,
                     notes=item.notes,
-                    allergy_exclusions=item.allergy_exclusions,
                 )
             )
         payload = dto.model_dump(exclude={"items"})
@@ -997,32 +952,6 @@ class System2Extractor:
 
         # Inscription extraction (including explicit "no writing" sentinel)
         inscription = self._extract_cake_inscription(text_clean, awaiting_slot=awaiting_slot)
-
-        # Allergy exclusions
-        exclusions: list[str] = []
-        if "بدون جوز" in norm or "بلا جوز" in norm or "no walnut" in text_clean.lower():
-            exclusions.append("walnut")
-        if "بدون فستق" in norm or "no pistachio" in text_clean.lower():
-            exclusions.append("pistachio")
-        if (
-            "بدون مكسرات" in norm
-            or "nut free" in text_clean.lower()
-            or "no nuts" in text_clean.lower()
-        ):
-            exclusions.append("tree_nuts")
-        if (
-            "بدون جلوتين" in norm
-            or "جلوتين فري" in norm
-            or "gluten free" in text_clean.lower()
-            or "gluten-free" in text_clean.lower()
-        ):
-            exclusions.append("gluten")
-        if (
-            "بدون لاكتوز" in norm
-            or "lactose free" in text_clean.lower()
-            or "dairy free" in text_clean.lower()
-        ):
-            exclusions.append("dairy")
 
         # Customer name extracted first so personal names like "طارق" are stripped before zone matching
         customer_name = self._extract_customer_name(text_clean, awaiting_slot=awaiting_slot)
@@ -1098,7 +1027,6 @@ class System2Extractor:
         items, self_corrected = self._extract_items_with_self_correction(
             text_digits=text_clean,
             inscription=(None if inscription == CAKE_INSCRIPTION_NONE else inscription),
-            exclusions=exclusions,
         )
 
         # Detect pure self-correction on an already-active draft item ("لا خليهم 3", "غير الكمية لـ 3", "make it 3")
@@ -1121,7 +1049,6 @@ class System2Extractor:
                                 unit=last_it.get("variant"),
                                 servings=last_it.get("servings"),
                                 custom_inscription=last_it.get("custom_inscription"),
-                                allergy_exclusions=list(last_it.get("allergy_exclusions") or []),
                             )
                         ]
 
@@ -1130,11 +1057,7 @@ class System2Extractor:
             ambiguous_query = self._extract_ambiguous_item_query(text_clean)
 
         repeat_mods: str | None = None
-        if is_repeat and exclusions:
-            repeat_mods = "، ".join(
-                f"بدون {e}" if e != "walnut" else "بدون جوز" for e in exclusions
-            )
-        elif is_repeat and "بس " in text_clean:
+        if is_repeat and "بس " in text_clean:
             repeat_mods = text_clean.split("بس ", 1)[1].strip()
 
         return System2ExtractionResult(
@@ -1539,7 +1462,6 @@ class System2Extractor:
         self,
         text_digits: str,
         inscription: str | None,
-        exclusions: list[str],
     ) -> tuple[list[ExtractedItem], bool]:
         cleaned = _INSCRIPTION_STRIP_RE.sub("", text_digits)
         clauses = _CLAUSE_SPLIT_RE.split(cleaned)
@@ -1612,7 +1534,6 @@ class System2Extractor:
                     unit=default_unit,
                     servings=item_servings,
                     custom_inscription=inscription if default_unit == "cake" else None,
-                    allergy_exclusions=list(exclusions),
                 )
             )
 

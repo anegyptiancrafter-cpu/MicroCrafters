@@ -55,6 +55,12 @@ def valid_tenant(tenant: str | None) -> bool:
     return bool(tenant and _TENANT_RE.match(tenant))
 
 
+def clear_tenant_cache() -> None:
+    """Clear cached tenant initialization state (e.g. on DB switch or test reset)."""
+    with _LOCK:
+        _READY.clear()
+
+
 def ensure_tenant(engine: Any, tenant: str) -> None:
     """Create the tenant's schema/tables and seed its inventory once per process."""
     if tenant in _READY:

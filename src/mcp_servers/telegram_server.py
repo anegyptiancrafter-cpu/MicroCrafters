@@ -41,6 +41,8 @@ def set_telegram_transport(
     """Override httpx transport for Telegram API calls (used by MockTransport tests)."""
     global _CUSTOM_TRANSPORT
     _CUSTOM_TRANSPORT = transport
+    with _CACHE_LOCK:
+        _BACKEND_CACHE.clear()
 
 
 def get_telegram_transport() -> httpx.AsyncBaseTransport | httpx.BaseTransport | None:
@@ -655,7 +657,14 @@ _CACHE_LOCK = threading.Lock()
 def _backend() -> TelegramBackend:
     s = get_active_settings()
     transport = get_telegram_transport()
-    key = (str(s.sqlite_db_path), s.telegram_bot_token, s.telegram_api_base_url, id(transport))
+    key = (
+        str(s.sqlite_db_path),
+        s.database_url,
+        s.telegram_bot_token,
+        s.telegram_api_base_url,
+        s.local_fallback,
+        id(transport),
+    )
     backend = _BACKEND_CACHE.get(key)
     if backend is None:
         with _CACHE_LOCK:

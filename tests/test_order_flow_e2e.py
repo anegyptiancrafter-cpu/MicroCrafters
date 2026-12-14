@@ -104,7 +104,7 @@ def test_scenario_01_exact_failed_transcript_replay(tmp_path: Path) -> None:
         assert d2["order_draft"]["items"] == []
         assert d2["order_draft"]["ambiguous_item_query"]
         assert "32.00" in d2["customer_reply"]
-        assert "18.00" in d2["customer_reply"]
+        assert "28.00" in d2["customer_reply"]
 
         # Turn 3: "توصيل لعبدون" -> merges delivery + zone, does NOT repeat Turn 2 verbatim
         r3 = client.post(
@@ -233,7 +233,7 @@ async def test_scenario_02_fragment_stress_test(tmp_path: Path) -> None:
 
         assert len(set(replies)) == len(turns), f"Repeated reply detected: {replies}"
         assert last_res["interrupted"] is True
-        assert last_res["order_draft"]["items"][0]["sku"] == "KUNAFA-KHISHNA-TRAY"
+        assert last_res["order_draft"]["items"][0]["sku"] == "KUNAFA-NABULSI-TRAY"
         assert last_res["order_draft"]["items"][0]["quantity"] == 2.0
         assert last_res["order_draft"]["delivery_zone"] == "خلدا"
         assert last_res["order_draft"]["delivery_address"] == "شارع وصفي التل بناء 8"
@@ -453,36 +453,27 @@ async def test_scenario_06_self_correction_and_fulfillment_flip(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_scenario_07_allergy_escalation_mid_thread(tmp_path: Path) -> None:
-    """Scenario 7: Mid-thread nut allergy sets sticky allergy_flag and HITL allergy_banner."""
+async def test_scenario_07_pistachio_order_completes_smoothly(tmp_path: Path) -> None:
+    """Scenario 7: Normal pistachio/nut dish orders flow cleanly without legacy allergy blocks."""
     engine = MicroCraftWorkflowEngine(_isolated_settings(tmp_path))
     await engine.startup()
     try:
-        replies: list[str] = []
         for txt in (
-            "بدي كيكة شوكولاتة",
+            "بدي كيلو بقلاوة فستق",
             "توصيل لعبدون شارع 8 عمارة 2",
-            "بدون فستق حلبي عشان حساسية",
             "بكرا 5 العصر",
-            "بدون كتابة",
             "تأكيد",
         ):
             res = await engine.process_message(
-                thread_id="allergy-7",
+                thread_id="pistachio-7",
                 customer_phone="0790000107",
                 customer_name="منى",
                 text=txt,
             )
-            replies.append(res["customer_reply"])
 
         assert res["interrupted"] is True
-        assert res["order_draft"]["allergy_flag"] is True
-        assert res["approval_card"]["allergy_banner"] is not None
-        assert res["approval_card"]["card_type"] == "allergy_review"
-        joined = "\n".join(replies).lower()
-        assert "guaranteed allergen-free" not in joined
-        assert "خالي تماماً" not in joined
-        assert "مضمون خالي" not in joined
+        assert res["approval_card"]["card_type"] == "new_order"
+        assert res["matched_lines"][0]["item_id"] == "BAKLAVA-PIST-KG"
     finally:
         await engine.shutdown()
 

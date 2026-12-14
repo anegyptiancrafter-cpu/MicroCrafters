@@ -29,8 +29,6 @@ class UpsertOrderRequest(BaseModel):
     scheduled_slot_end: str | None = None
     lines: list[MatchedOrderLine]
     pricing: PricingBreakdown
-    allergy_flag: bool = False
-    allergy_notes: str | None = None
     owner_notes: str | None = None
     invoice_path: str | None = None
 
@@ -117,7 +115,6 @@ class GenerateInvoiceRequest(BaseModel):
     scheduled_slot_start: str
     lines: list[MatchedOrderLine]
     pricing: PricingBreakdown
-    allergy_notes: str | None = None
     owner_notes: str | None = None
 
 

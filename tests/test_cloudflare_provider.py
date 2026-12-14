@@ -123,53 +123,6 @@ def test_responder_uses_cloudflare_as_primary(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_planner_uses_cloudflare_as_primary(tmp_path: Path) -> None:
-    from src.agent.trace import TraceBroadcaster, WatchdogTracker
-
-    plan_json = json.dumps(
-        {
-            "goal": "delivery fee",
-            "sub_goals": [{"id": "sg-1", "kind": "inquiry", "description": "fee"}],
-            "steps": [
-                {
-                    "id": "s1",
-                    "tool": "lookup_zone_fee",
-                    "args_json": json.dumps({"zone_query": "عبدون"}),
-                    "why": "zone fee",
-                    "depends_on": [],
-                }
-            ],
-            "clarifying_question": None,
-            "risk_flags": [],
-            "proposed_actions": [],
-        }
-    )
-    set_cloudflare_transport(httpx.MockTransport(lambda _req: _chat_response(plan_json)))
-    engine = MicroCraftWorkflowEngine(_settings(tmp_path, gemini_api_key="dummy-not-used"))
-    await engine.startup()
-    try:
-        plan = await engine.nodes.planner.create_plan(
-            plan_id="plan-cf-1",
-            raw_text="كم التوصيل لعبدون؟",
-            customer_phone="0790000010",
-            triage=None,
-            extraction=None,
-            compacted_memory={},
-            customer_profile=None,
-            registry=engine.nodes.tool_registry,
-            phases=["INQUIRY"],
-            watchdog=WatchdogTracker(engine.settings),
-            broadcaster=TraceBroadcaster(),
-            thread_id="cf-plan-thread",
-            run_id="cf-plan-run",
-        )
-        assert plan.model_used.startswith("cloudflare:")
-        assert [s.tool for s in plan.steps] == ["lookup_zone_fee"]
-    finally:
-        await engine.shutdown()
-
-
-@pytest.mark.asyncio
 async def test_responder_runs_off_event_loop(tmp_path: Path) -> None:
     engine = MicroCraftWorkflowEngine(_settings(tmp_path, gemini_api_key=""))
     await engine.startup()

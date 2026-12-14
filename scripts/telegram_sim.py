@@ -56,7 +56,6 @@ async def run_simulation(text: str, auto_approve: bool) -> dict[str, Any]:
             checkpoint_db_path=str(tmp_path / "sim_cp.db"),
             invoice_output_dir=str(tmp_path / "invoices"),
             local_fallback=True,
-            system1_backend="rule",
             telegram_bot_token="123456789:" + "S" * 35,
             owner_telegram_chat_id="9990001",
             pseudonym_salt="sim-salt-001",

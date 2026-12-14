@@ -252,7 +252,7 @@ def _line(raw: dict[str, Any]) -> dict[str, Any]:
         "unit_price_jod": float(raw.get("unit_price_jod") or 0),
         "line_total_jod": float(raw.get("line_total_jod") or 0),
         "inscription": raw.get("custom_inscription"),
-        "contains_allergens": list(raw.get("contains_allergens") or []),
+        "contains_allergens": [],
     }
 
 
@@ -322,7 +322,7 @@ def adapt_approval(rec: dict[str, Any]) -> dict[str, Any]:
             if oven
             else None
         ),
-        "allergy_warning": card.get("allergy_banner"),
+        "allergy_warning": None,
         "notes": card.get("considered_summary") or None,
         "created_at": card.get("created_at") or rec.get("dispatched_at") or "",
     }
@@ -341,7 +341,7 @@ def adapt_order(raw: dict[str, Any]) -> dict[str, Any]:
         "pricing": _pricing(raw.get("pricing")) or {},
         "invoice_url": f"/api/invoices/{oid}.pdf" if raw.get("invoice_path") else None,
         "created_at": raw.get("updated_at") or "",
-        "allergy_warning": raw.get("allergy_notes") if raw.get("allergy_flag") else None,
+        "allergy_warning": None,
     }
 
 
@@ -404,7 +404,7 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
     async def me(user: User) -> dict[str, Any]:
         return user
 
-    bot_username_cache: dict[str, str] = {}
+    bot_username_cache: dict[str, tuple[str, float]] = {}
 
     @router.get("/api/dashboard/telegram-link")
     async def telegram_link(request: Request, user: User) -> dict[str, Any]:
@@ -412,7 +412,11 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         from src.mcp_servers import telegram_server
 
         tenant = tenant_for_user(user["user_id"])
-        username = bot_username_cache.get("name", "")
+        token = (request.app.state.settings.telegram_bot_token or "").strip()
+        token_key = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else "none"
+        now_mono = time.monotonic()
+        cached = bot_username_cache.get(token_key)
+        username = cached[0] if cached and cached[1] > now_mono else ""
         if not username:
             try:
                 me_info = await telegram_server._backend().get_me()
@@ -420,7 +424,7 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             except Exception:  # noqa: BLE001
                 username = ""
             if username:
-                bot_username_cache["name"] = username
+                bot_username_cache[token_key] = (username, now_mono + 600.0)
         return {
             "code": tenant,
             "bot_username": username or None,
@@ -431,7 +435,19 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
     async def menu(request: Request) -> list[dict[str, Any]]:
         items = await _engine(request).nodes.gateway.read_menu_catalog()
         return [
-            {k: i.get(k) for k in ("item_id", "name_ar", "name_en", "category", "unit", "price_jod")}
+            {
+                k: i.get(k)
+                for k in (
+                    "item_id",
+                    "name_ar",
+                    "name_en",
+                    "description_ar",
+                    "description_en",
+                    "category",
+                    "unit",
+                    "price_jod",
+                )
+            }
             for i in items
         ]
 

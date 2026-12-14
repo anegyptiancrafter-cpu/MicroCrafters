@@ -13,7 +13,7 @@ from contracts.mcp_contracts import (
     SendTelegramTextRequest,
     SendWhatsAppTextRequest,
 )
-from contracts.schemas import InboundMessage, OwnerApprovalCard, OwnerDecision
+from contracts.schemas import InboundMessage, MenuCatalogItem, OwnerApprovalCard, OwnerDecision
 from src.channels.cards import render_finalized_card_html
 from src.channels.privacy import PseudonymService
 from src.engine.display import display_order_ref, format_slot_display
@@ -366,7 +366,8 @@ async def _handle_inbound(
             reply = (
                 f"أهلاً وسهلاً في {shop}.\n\n"
                 "ابعتلي طلبك أو استفسارك كتابة أو بصوت، وأنا بجهزه لك.\n"
-                "مثال: «بدي صينية كنافة لبكرا العصر توصيل عبدون» أو «قديش كيلو المعمول؟».\n\n"
+                "• اكتب /menu لعرض القائمة الكاملة (3 أقسام · 12 صنف).\n"
+                "• مثال: «بدي صينية كنافة لبكرا العصر توصيل عبدون» أو «قديش كيلو المعمول؟».\n\n"
                 "ملاحظة: هاي نسخة تجريبية ببيانات صناعية، فما تبعت معلومات شخصية حقيقية."
             )
             return {
@@ -378,12 +379,36 @@ async def _handle_inbound(
                 "customer_reply": reply,
             }
 
+        if cmd == "/menu":
+            try:
+                catalog_raw = await engine.nodes.gateway.read_menu_catalog()
+                catalog_items = [MenuCatalogItem.model_validate(item) for item in catalog_raw]
+                lang = "en" if arg.lower() in {"en", "english"} else "ar"
+                reply = engine.nodes.s2_responder.format_menu_catalog_reply(
+                    catalog_items,
+                    lang=lang,
+                    is_full_menu=True,
+                    total_catalog_count=len(catalog_items),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Command /menu failed [thread=%s]: %s", thread_id, redact_secrets(str(exc)))
+                reply = "عذراً، تعذر تحميل القائمة حالياً. جرّب مرة ثانية بعد لحظات."
+            return {
+                "thread_id": thread_id,
+                "run_id": run_id,
+                "status": "completed",
+                "interrupted": False,
+                "execution_path": "COMMAND_MENU",
+                "customer_reply": reply,
+            }
+
         if cmd == "/help":
             reply = (
                 "الأوامر المتاحة:\n\n"
+                "/menu لعرض القائمة الكاملة والأسعار\n"
                 "/start للترحيب\n"
                 "/status لمتابعة آخر طلب\n"
-                "/reset لمسح المسودة الحالية\n"
+                "/reset لمسح المحادثة والبدء من جديد\n"
                 "/forget لحذف هويتك وبياناتك\n"
                 "/cancel لطلب إلغاء يُحوّل للمالك\n\n"
                 "أو ابعت طلبك مباشرة كتابة أو بصوت."
@@ -409,21 +434,44 @@ async def _handle_inbound(
             }
 
         if cmd == "/reset":
-            await engine.clear_thread_draft(thread_id)
+            try:
+                await engine.clear_thread_draft(thread_id, raw_sender_id=message.chat_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "Command /reset failed [thread=%s]: %s",
+                    thread_id,
+                    redact_secrets(str(exc)),
+                )
+                return {
+                    "thread_id": thread_id,
+                    "run_id": run_id,
+                    "status": "completed",
+                    "interrupted": False,
+                    "execution_path": "COMMAND_RESET_RECOVERY",
+                    "customer_reply": "تم تصفير الجلسة محلياً. تقدر تبدأ طلب جديد الآن.",
+                }
             return {
                 "thread_id": thread_id,
                 "run_id": run_id,
                 "status": "completed",
                 "interrupted": False,
                 "execution_path": "COMMAND_RESET",
-                "customer_reply": "مسحت المسودة الحالية. ابدأ طلب جديد وقت ما تحب.",
+                "customer_reply": "مسحت المسودة الحالية بالكامل. ابدأ طلب جديد وقت ما تحب، أو اكتب /menu لعرض القائمة.",
             }
 
         if cmd == "/forget":
-            wiped_tid = privacy.forget_user(message.channel, message.chat_id)
-            target_tid = wiped_tid or thread_id
-            await engine.purge_thread_checkpoints(target_tid)
-            engine.nodes.ledger.expire_thread_pending_cards(target_tid, reason="forgotten")
+            try:
+                wiped_tid = privacy.forget_user(message.channel, message.chat_id)
+                target_tid = wiped_tid or thread_id
+                await engine.clear_thread_draft(target_tid, raw_sender_id=message.chat_id)
+                engine.nodes.ledger.expire_thread_pending_cards(target_tid, reason="forgotten")
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "Command /forget failed [thread=%s]: %s",
+                    thread_id,
+                    redact_secrets(str(exc)),
+                )
+                target_tid = thread_id
             return {
                 "thread_id": target_tid,
                 "run_id": run_id,

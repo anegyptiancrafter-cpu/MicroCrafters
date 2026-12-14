@@ -33,14 +33,14 @@ def test_knowledge_file_covers_every_catalog_item() -> None:
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
-        ("بدي صينية كنافة خشنة لبكرا العصر", "KUNAFA-KHISHNA-TRAY"),
-        ("بسبوسة", "HARISA-TRAY"),
-        ("عندكم كيك بدون جلوتين؟", "CAKE-GF-CHOC"),
+        ("بدي صينية كنافة خشنة لبكرا العصر", "KUNAFA-NABULSI-TRAY"),
+        ("بقلاوة فستق", "BAKLAVA-PIST-KG"),
+        ("وربات بالقشطة", "WARBAT-CREAM-TRAY"),
         ("تشيزكيك", "CHEESE-SAN-SEB"),
         ("كيكة لوتس", "CAKE-LOTUS-15"),
         ("بدي عزومة منسف", "MANSAF-JAMEED-6"),
         ("ورق عنب", "DAWALI-POT-KG"),
-        ("مقلوبه", "MAQLUBA-CHICK-6"),
+        ("رولات مسخن", "MUSAKHAN-ROLLS-24"),
     ],
 )
 def test_item_retrieval(rag: MenuRAG, query: str, expected: str) -> None:
@@ -48,7 +48,7 @@ def test_item_retrieval(rag: MenuRAG, query: str, expected: str) -> None:
 
 
 def test_kilo_kunafa_explains_tray_unit(rag: MenuRAG) -> None:
-    assert set(_ids(rag, "كيلو كنافة")[:2]) == {"KUNAFA-KHISHNA-TRAY", "KUNAFA-NAEMA-TRAY"}
+    assert _ids(rag, "كيلو كنافة")[0] == "KUNAFA-NABULSI-TRAY"
     assert "مش بالكيلو" in rag.context_for("كيلو كنافة")
 
 
@@ -66,4 +66,4 @@ def test_knowledge_payload_is_catalog_derived(rag: MenuRAG) -> None:
     res = rag.retrieve("كم سعر كيكة لوتس")
     know = rag.knowledge_for(res, [h.doc.doc_id for h in res.items])
     assert know["item_notes"][0]["item_id"] == "CAKE-LOTUS-15"
-    assert "حساسية معلنة" in know["item_notes"][0]["details"]
+    assert "يمكن الكتابة عليها" in know["item_notes"][0]["details"]

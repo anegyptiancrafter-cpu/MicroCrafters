@@ -1,75 +1,155 @@
 <div align="center">
 
+<img src="docs/assets/wasla-icon.png" alt="WASLA — Voice-to-Order Bakery AI Agent" width="132" />
+
 # WASLA
 
-### From a voice note to a verified bakery order
+### من الفويس إلى الطلبية · From a Voice Note to a Verified Bakery Order
 
-**A voice-and-text operations agent for artisan bakeries and kitchens.** WASLA understands Arabic/Levantine and English requests, gathers the missing order details, calculates business facts deterministically, and routes sensitive or consequential actions through owner approval.
+**A fast, deterministic voice-and-text order operations AI agent for artisan bakeries and home kitchens.**  
+Understands Levantine/Jordanian Arabic and English messages, collects missing order details one slot at a time, computes pricing, recipe BOM inventory, and oven capacity deterministically, and gates every consequential write behind explicit owner approval.
 
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)
-![LangGraph](https://img.shields.io/badge/Workflow-LangGraph-6741D9)
-![SQLite](https://img.shields.io/badge/State-SQLite_WAL-003B57)
-![Safety](https://img.shields.io/badge/External_writes-Owner_approved-159570)
+<p>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" /></a>
+  <img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/LangGraph-Durable_HITL-E8A33A?style=for-the-badge" alt="LangGraph Durable HITL" />
+  <img src="https://img.shields.io/badge/SQLite_WAL_%7C_Postgres-0B1220?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite WAL / Postgres" />
+  <img src="https://img.shields.io/badge/External_Writes-Owner_Approved-159570?style=for-the-badge" alt="Owner Approved Writes" />
+</p>
+
+<p>
+  <a href="#-architecture--workflow">Architecture</a> ·
+  <a href="#-voice-to-order-lifecycle">Order Lifecycle</a> ·
+  <a href="#-curated-3--4-menu">Menu</a> ·
+  <a href="#-bot-commands">Commands</a> ·
+  <a href="#-quick-start">Quick Start</a> ·
+  <a href="#-verification--tests">Verification</a>
+</p>
 
 </div>
 
-> **Core trust boundary:** language models may interpret and propose; they do not commit business-state writes. Trusted Python code validates proposals and calculates prices, deposits, inventory requirements, and oven availability. Order, inventory, calendar, and procurement mutations require explicit owner approval, idempotency checks, and post-write verification. Routine customer replies and approval-card delivery are separate messaging actions.
+---
 
-## Full architecture & workflow
+> [!IMPORTANT]
+> **Core Trust Boundary — Zero LLM Write Authority:** Language models interpret messages and draft replies, **never** commit business mutations or invent numbers. Pricing, deposits, recipe Bill-of-Materials (BOM) deductions, and oven-slot capacity execute strictly in deterministic Python (`src/engine/`). Every order confirmation, calendar booking, inventory deduction, invoice generation, and procurement dispatch requires explicit owner approval, dry-run validation, idempotent execution, and SHA-256 audit logging.
 
-The diagram is a scalable SVG image. Open it directly for a zoomable view: [`docs/assets/wasla-architecture-workflow.svg`](docs/assets/wasla-architecture-workflow.svg).
+---
 
-![WASLA full architecture and workflow diagram](docs/assets/wasla-architecture-workflow.svg)
+## ✨ Why WASLA
 
-### Workflow at a glance
+| Pillar | What It Does |
+| :--- | :--- |
+| ⚡ **Sub-Millisecond Deterministic Routing** | Single-pass rule router ([`src/routing/intent_router.py`](src/routing/intent_router.py)) routes inquiries, chitchat, orders, owner ops, and escalations with zero external classifier latency. |
+| 🎙️ **Dialect Voice & Text Understanding** | Handles Levantine/Jordanian Arabic, English, and Arabizi across voice notes (ElevenLabs Scribe v2 with Gemini/OpenAI/Whisper fallback) and text, wrapped in prompt-injection guardrails. |
+| 🧮 **100% Deterministic Business Engine** | Menu matching, JOD pricing, 30% deposit tiers, recipe BOM stock checks, and 2-hour oven capacity scheduling run in pure Python + Pydantic ([`src/engine/`](src/engine/)). |
+| 🛡️ **Replay-Safe Two-Node Owner HITL** | Split strictly into `dispatch_approval_card` (idempotent send) and `await_owner_decision` (`interrupt()`), ensuring retries or crashes never duplicate orders, bookings, or deductions. |
+| 📋 **Curated 3 × 4 Menu & Clean `/reset`** | Professional 3-section × 4-dish menu accessible via `/menu` (AR/EN), plus reliable `/reset` that cleanly purges checkpoints, writes, and pending edits while preserving the SHA-256 audit chain. |
+| 🔄 **Cache Hygiene & Channel Parity** | Auto-reloading `mtime + size` catalog/BOM/RAG caches, `Cache-Control: no-store` API headers, and identical LangGraph execution across Telegram, WhatsApp, Dashboard (`/app`), Console (`/console`), and CLI. |
 
-1. **Ingress:** Telegram, WhatsApp, the FastAPI workbench, and local tools enter the same channel/workflow layer. Audio is transcribed when needed.
-2. **Triage:** System 1 classifies intent and applies hard routing policy for allergies, cancellations, complaints, owner operations, and out-of-scope messages.
-3. **Route:** simple menu/delivery questions use read-only tools; greetings and unrelated messages receive a short reply; orders continue through the draft workflow; owner operations and safety issues are prepared for owner review.
-4. **Build the customer draft:** extraction merges new information with the active draft. A deterministic slot gate asks for one missing field at a time. The customer sees a deterministic summary and can confirm or edit it.
-5. **Plan and validate:** after customer confirmation, the planner proposes a tool plan. Phase-scoped permissions, plan validation, deterministic calculations, guard chains, and the fact ledger check it before approval.
-6. **Owner approval:** an idempotent approval card is delivered and LangGraph durably pauses at `interrupt()`. Edits are recomputed; rejection ends the path; approval proceeds to commit checks.
-7. **Commit and verify:** a dry run and guards run before idempotent MCP effects. The workflow reads results back, records the audit trail, and returns a final response.
+---
 
-## Runtime routes
+## 🏛️ Architecture & Workflow
 
-| Route | What it does | External writes |
-|---|---|---:|
-| `FAST_INQUIRY` | Read-only catalog, item matching, and delivery-zone/fee lookup. Can preserve an in-progress draft during a side question. | None |
-| `CHITCHAT` | Concise greeting or out-of-scope response. | None |
-| Order workflow | Extract/merge draft, fill required slots, show the customer echo, then plan and validate a confirmed order. | Only after owner approval |
-| `OWNER_OPS` | Aggregate owner operations such as confirmed orders and procurement needs into an approval card. | Only after owner approval |
-| `OWNER_ESCALATE` | Escalate allergy and other safety-sensitive requests, cancellations, and complaints for human review. | No automatic customer-order write |
+*Rendered with [Pele](https://github.com/obsidianmd/pele) — automatically adapts to GitHub Light and Dark themes. Open standalone SVG: [`wasla-architecture-dark.svg`](docs/assets/wasla-architecture-dark.svg) · [`wasla-architecture-light.svg`](docs/assets/wasla-architecture-light.svg).*
 
-## Safety and reliability boundaries
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wasla-architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/wasla-architecture-light.svg" />
+    <img src="docs/assets/wasla-architecture-dark.svg" alt="WASLA Simplified Architecture & LangGraph Workflow" width="100%" />
+  </picture>
+</div>
 
-- **No planner write access:** the planner sees phase-scoped read/compute tools; write tools are executed only by the trusted executor after approval.
-- **Deterministic business facts:** menu prices, totals/deposits, BOM requirements, and oven-slot checks come from Python business logic and configured data, not free-form model text.
-- **Grounding and guardrails:** plan validation, precondition guards, numeric grounding, and `fact_ledger` checks reject unsupported or inconsistent operations.
-- **Durable HITL:** LangGraph checkpoints use SQLite; the approval dispatch/decision split, idempotency keys, and ledger claims protect retries and replay.
-- **Verification:** writes are read back where supported; the audit ledger records a hash chain. A dry-run and pause/authorization checks precede side effects.
-- **Degraded-mode support:** integrations and model providers are configurable, with local mirrors and deterministic fallbacks for offline development and tests.
+### Runtime Routes
 
-## Quick start
+| Route | Behavior | External Writes |
+| :--- | :--- | :---: |
+| `FAST_INQUIRY` | Read-only live catalog, BM25 Menu RAG, and delivery-zone lookup. Preserves an active order draft during mid-order side questions. | None |
+| `CHITCHAT_REPLY` | Concise greeting or out-of-scope response with zero side effects. | None |
+| `ORDER_FLOW` | Extract slots → merge draft → deterministic slot gate (1 missing slot at a time) → itemized customer echo confirmation → deterministic pricing, BOM & oven math → Owner HITL card. | Owner Approved Only |
+| `OWNER_OPS` | Aggregates confirmed orders and recipe BOM shortages into a procurement HITL approval card. | Owner Approved Only |
+| `OWNER_ESCALATE` | Routes cancellations, complaints, and watchdog timeouts directly for human owner review. | None Automatically |
 
-Requires Python 3.11 or later.
+---
+
+## 🔁 Voice-to-Order Lifecycle
+
+*End-to-end execution from an inbound customer voice note to an owner-approved order and Arabic RTL PDF invoice (rendered with [Pele](https://github.com/obsidianmd/pele)).*
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wasla-hitl-sequence-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/wasla-hitl-sequence-light.svg" />
+    <img src="docs/assets/wasla-hitl-sequence-dark.svg" alt="WASLA Voice-to-Order Owner HITL Sequence" width="100%" />
+  </picture>
+</div>
+
+---
+
+## 🧁 Curated 3 × 4 Menu
+
+WASLA ships with a clean, curated **3-section × 4-dish (12 items)** bakery & kitchen catalog in [`data/menu_catalog.json`](data/menu_catalog.json), paired 1-to-1 with [`data/recipes_bom.json`](data/recipes_bom.json) and [`data/menu_knowledge.json`](data/menu_knowledge.json). Editing the JSON files on disk refreshes the running matcher, RAG index, and MCP gateway automatically without restarting.
+
+<details>
+<summary><strong>View all 3 sections &amp; 12 dishes (JOD pricing &amp; prep lead times)</strong></summary>
+
+<br />
+
+| Section | Dish | Price (JOD) | Unit | Lead Time |
+| :--- | :--- | :---: | :---: | :---: |
+| **🎂 Celebration Cakes & Desserts** | Belgian Chocolate Celebration Cake (20 Servings) | `32.00` | cake | 18h |
+| | Red Velvet Cream Cheese Cake (15 Servings) | `28.00` | cake | 18h |
+| | Lotus Biscoff Caramel Cake (15 Servings) | `26.00` | cake | 12h |
+| | San Sebastian Burnt Cheesecake | `22.00` | cake | 8h |
+| **🍯 Artisan Arabic Sweets** | Nabulsi Cheese Kunafa Tray | `15.00` | tray | 4h |
+| | Artisan Ajwa Date Maamoul | `10.00` | kg | 4h |
+| | Crispy Pistachio Baklava | `18.00` | kg | 5h |
+| | Fresh Clotted Cream Warbat Tray | `14.00` | tray | 4h |
+| **🍽️ Savory Bakery & Jordanian Kitchen** | Assorted Homemade Fatayer Tray (30 pcs) | `12.00` | tray | 4h |
+| | Jordanian Musakhan Rolls Tray (24 pcs) | `19.00` | tray | 5h |
+| | Homemade Stuffed Vine Leaves (Dawali) | `18.00` | tray | 6h |
+| | Traditional Jordanian Mansaf (6 Servings) | `45.00` | tray | 6h |
+
+</details>
+
+---
+
+## 🤖 Bot Commands
+
+| Command | Scope | Action |
+| :--- | :---: | :--- |
+| `/menu` · `/menu en` | Customer | Displays the formatted 3-section × 4-dish menu with prices and descriptions (Arabic or English). |
+| `/start` · `/help` | Customer | Welcome message, example prompts, and available command guide. |
+| `/status` | Customer | Shows the latest order reference, status, total, and scheduled slot. |
+| `/reset` | Customer / Owner | Cleanly purges active draft, LangGraph checkpoints & writes, pending cards, and ForceReply markers (preserves SHA-256 audit chain). |
+| `/forget` | Customer | Erases pseudonymized identity, memory profile, and active thread state while keeping anonymized audit records. |
+| `/cancel` | Customer | Escalates a cancellation/refund request to the owner for manual approval. |
+| `/pending` · `/today` · `/procurement` | Owner | Lists pending approval cards, today's confirmed orders/oven bookings, or drafts a BOM procurement card. |
+| `/pause` · `/resume` | Owner | Global kill-switch pausing/resuming write execution and proactive jobs while keeping read-only inquiries active. |
+| `/digest_now` · `/followups_now` | Owner | Triggers the daily owner digest or deposit follow-up HITL cards immediately. |
+
+---
+
+## 🚀 Quick Start
+
+Requires **Python 3.11+**. Local fallback (`LOCAL_FALLBACK=true`) works completely offline out of the box using SQLite WAL mirrors.
+
+### 1. Clone & Create Virtual Environment
 
 ```bash
-git clone https://github.com/MohamedAymanAbdeaty/carfters.git
-cd carfters
+git clone https://github.com/anegyptiancrafter-cpu/MicroCrafters.git
+cd MicroCrafters
 python -m venv .venv
-source .venv/bin/activate       # macOS / Linux
+source .venv/bin/activate          # macOS / Linux
 ```
-
-Windows PowerShell activation:
 
 ```powershell
+# Windows PowerShell
 python -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 ```
 
-Then, on either platform:
+### 2. Install, Preflight & Run
 
 ```bash
 python -m pip install --upgrade pip
@@ -78,86 +158,79 @@ python scripts/preflight.py --skip-network
 python -m uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open [http://localhost:8000/console](http://localhost:8000/console). The health/readiness endpoint is [http://localhost:8000/health](http://localhost:8000/health).
+- **Judge Console:** `http://localhost:8000/console`
+- **Owner Dashboard:** `http://localhost:8000/app` (when `web/dist` is built)
+- **Health & Readiness:** `http://localhost:8000/health`
 
-The default settings enable local fallback behavior. To use live integrations, create a private `.env` file in the repository root and set only the credentials and configuration you need. **Never commit `.env`, API keys, service-account JSON, or real customer data.** Relevant settings include:
+### 3. Configuration (Optional Live Integrations)
 
-- **Models / speech:** `LLM_PRIMARY_PROVIDER`, `SANDBASE_API_KEY`, `COARENA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `OPENAI_API_KEY`, `OPENJEV_API_KEY`.
-- **Messaging:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_MODE`, `OWNER_TELEGRAM_CHAT_ID`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`.
-- **Google integrations:** `GOOGLE_SERVICE_ACCOUNT_JSON`, `GOOGLE_SHEETS_SPREADSHEET_ID`, `GOOGLE_CALENDAR_ID`.
-- **Runtime / security:** `APP_HOST`, `APP_PORT`, `APP_ENV`, `LOCAL_FALLBACK`, `STRICT_LIVE_AI`, `SQLITE_DB_PATH`, `CHECKPOINT_DB_PATH`, `CONSOLE_AUTH_TOKEN`.
-- **Optional tracing:** `LANGFUSE_ENABLED`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`.
+Copy [`.env.example`](.env.example) to `.env` and populate only the integrations you want to enable. **Never commit `.env`, API keys, service-account JSONs, or real customer PII.**
 
-Use [`.env.example`](.env.example) as a settings reference, and keep actual credentials in an untracked local `.env`. The application reports active backends and missing configuration through `python scripts/preflight.py` and `/health`. A successful offline preflight is not proof that live provider credentials, webhooks, or production services are configured.
+<details>
+<summary><strong>Environment variables reference</strong></summary>
 
-## Developer checks
+- **LLM & Speech:** `LLM_PROVIDER_ORDER`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `CODIV_API_KEY`, `SANDBASE_API_KEY`, `COARENA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ELEVENLABS_API_KEY`, `OPENAI_API_KEY`
+- **Messaging:** `TELEGRAM_BOT_TOKEN`, `OWNER_TELEGRAM_CHAT_ID`, `TELEGRAM_MODE`, `TELEGRAM_WEBHOOK_SECRET`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`
+- **Google Integrations:** `GOOGLE_SERVICE_ACCOUNT_JSON`, `GOOGLE_SHEETS_SPREADSHEET_ID`, `GOOGLE_CALENDAR_ID`
+- **Storage & Security:** `DATABASE_URL` (blank = SQLite WAL; set Supabase/Postgres URI for serverless), `CONSOLE_AUTH_TOKEN`, `DASHBOARD_JWT_SECRET`, `CRON_SECRET`, `LOCAL_FALLBACK`, `STRICT_LIVE_AI`
+- **Optional Tracing:** `LANGFUSE_ENABLED`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`
+
+</details>
+
+---
+
+## 🧪 Verification & Tests
 
 ```bash
-# Full unit / integration / safety suite
-python -m pytest -q
+# Unit, integration, replay, adversarial, /menu, /reset & cache suite
+python -m pytest -q --ignore=tests/evals
 
-# Static checks and bytecode compilation
+# Linting & bytecode compilation
 python -m ruff check .
-python -m compileall -q src tests evals
+python -m compileall -q src contracts tests evals scripts
 
-# Offline security and readiness checks
+# Security, PII hygiene & offline readiness checks
 python scripts/secret_scan.py
 python scripts/pii_guard.py
 python scripts/preflight.py --skip-network
-
-# Deterministic evaluation suites
-python evals/run_eval.py
-python evals/run_agent_eval.py --mode scripted
-
-# Optional 16-scenario plane; --no-judge avoids the live Gemini judge
-python evals/run_deepeval.py --no-judge
-# To run the Gemini LLM-as-a-judge metrics, configure GEMINI_API_KEY first:
-python evals/run_deepeval.py
 ```
 
-See [`docs/EVALUATION.md`](docs/EVALUATION.md) for metric definitions and release thresholds. The routing benchmark has 200 synthetic rows but only 86 unique message texts; its results are regression checks, not production-accuracy estimates. The scripted agent suite is also synthetic. Expand and independently review the test set before making broad performance claims.
+---
 
-## Repository map
+## 🗂️ Repository Map
 
 ```text
-contracts/                 Typed API, workflow, and tool schemas
-src/api/                   FastAPI app, console, webhooks, health and trace APIs
-src/channels/              Telegram / WhatsApp adapters and shared inbound handling
-src/graph/                 LangGraph state machine and workflow nodes
-src/system1/               Intent triage, calibration, routing and safety policy
-src/system2/               Extraction, response generation and grounding verification
-src/agent/                 Planner, phase permissions, guards, tools and trusted executor
-src/engine/                Menu matching, deterministic pricing, inventory and scheduling
-src/mcp_servers/           Messaging, Sheets, Calendar and invoice integrations/mirrors
-src/audit/                 SQLite audit and effect ledger
-src/scheduler/              Owner digest, deposit follow-up and low-stock workflows
-data/                      Synthetic menu, recipe/BOM, delivery-zone and eval fixtures
-evals/                     Offline evaluation runners, thresholds and generated reports
-tests/                     Unit, integration, replay, adversarial and runtime-safety tests
-docs/assets/               Architecture and product illustrations
+contracts/          Typed Pydantic v2 schemas & FastMCP request/response contracts
+src/
+├── routing/        Sub-millisecond single-pass deterministic IntentRouter
+├── engine/         Arabic normalization, 3×4 menu matching, JOD pricing, BOM, oven math & slot gate
+├── graph/          LangGraph StateGraph, order_flow, hitl_flow, nodes & live-reloading MCP gateway
+├── system2/        Structured LLM slot extraction, grounded responder & output verification engine
+├── senses/         Dialect STT pipeline (ElevenLabs Scribe v2 + fallbacks & confidence gate)
+├── agent/          Trusted OrderExecutor, numeric grounding, customer memory & SSE trace broadcaster
+├── channels/       Unified handle_inbound, Telegram primary adapter, WhatsApp webhook & RTL cards
+├── mcp_servers/    5 FastMCP servers (Sheets, Calendar, Arabic RTL PDF Invoice, Telegram, WhatsApp)
+├── audit/          SHA-256 hash-chained SQLite/Postgres ledger, idempotent effects & fact ledger
+├── scheduler/      Amman daily digest, unpaid deposit follow-ups & reactive low-stock HITL cards
+└── api/            FastAPI app, Judge Console (/console), Owner Dashboard API (/api/dashboard/*)
+web/                React + TypeScript Owner Dashboard frontend (/app)
+data/               Curated 3×4 menu catalog, BOM recipes, knowledge base & Amman delivery zones
+tests/              210+ unit, integration, replay-idempotency, adversarial & cache/reset tests
+docs/               Architecture specs, Pele-rendered SVGs, WASLA branding icon & deployment guides
 ```
 
-## API and operator surfaces
+---
 
-| Surface | Purpose |
-|---|---|
-| `/console` | Local workbench for customer simulation, runtime traces, and owner decisions |
-| `/health` | Readiness and configured backend status (secrets redacted) |
-| `/api/console/message`, `/api/console/audio` | Submit a text or audio turn to the shared workflow |
-| `/api/hitl/pending`, `/api/hitl/resume` | Inspect pending owner approvals and submit decisions |
-| `/api/trace/{thread_id}` | Observe a thread's execution trace |
-| `/webhook/telegram`, `/webhook/whatsapp` | Messaging-provider webhook entry points (when configured) |
+## 🔌 API & Operator Surfaces
 
-### Production console API security
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET /health` | Readiness, active backends, catalog count, and SHA-256 audit chain status (`Cache-Control: no-store`). |
+| `GET /console` · `GET /app` | Local Judge Workbench Console and React Owner Dashboard. |
+| `POST /api/console/message` · `/api/console/audio` | Submit text or voice turns into the shared LangGraph pipeline. |
+| `GET /api/hitl/pending` · `POST /api/hitl/resume` | Inspect pending owner approval cards and execute atomic Approve / Edit / Reject decisions. |
+| `GET /api/trace/{thread_id}` | Server-Sent Events (SSE) execution trace stream for a conversation thread. |
+| `POST /webhook/telegram` · `/webhook/whatsapp` | Production messaging webhooks with signature/secret verification. |
 
-When `APP_ENV=production`, set a strong `CONSOLE_AUTH_TOKEN`. The application requires the token for `/api/*`; requests can send it as `X-Console-Token` or a Bearer token. If production mode is enabled without a configured token, the API fails closed with `503`. Generate a secret locally (for example, `openssl rand -hex 32`), store it only in your secret manager or private `.env`, and never paste it into the repository or a public issue.
-
-### Optional Langfuse tracing
-
-Tracing is opt-in. Set `LANGFUSE_ENABLED=true` and configure the public key, secret key, and base URL using the names in [`.env.example`](.env.example). The tracing integration applies an attribute allowlist and removes unapproved span attributes before export; still enable cloud tracing only when your privacy notice, consent, and data-processing terms allow it.
-
-For deployment, threat-model details, and design rationale, see [`docs/DEPLOY.md`](docs/DEPLOY.md), [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md), [`docs/TECHNICAL_BRIEF.md`](docs/TECHNICAL_BRIEF.md), and [`docs/CODE_TOUR.md`](docs/CODE_TOUR.md).
-
-## Project status
-
-WASLA is an actively evolving prototype. Offline tests and synthetic evaluation help catch regressions, but they do not replace production monitoring, human-reviewed language coverage, live integration tests, privacy/security review, backups, or an operational cold-start drill. Review [`docs/PROGRESS.md`](docs/PROGRESS.md) for current implementation status.
+> [!TIP]
+> When deploying with `APP_ENV=production` (or serverless), set a strong `CONSOLE_AUTH_TOKEN` (`openssl rand -hex 32`). Console operator routes fail closed (`503` / `401`) if unconfigured or unauthenticated. See [`docs/DEPLOY.md`](docs/DEPLOY.md), [`docs/DEPLOY-VERCEL-SUPABASE.md`](docs/DEPLOY-VERCEL-SUPABASE.md), and [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) for deployment and security guides.

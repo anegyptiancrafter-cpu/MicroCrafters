@@ -1,14 +1,20 @@
-"""Plan executor, mandatory completeness gate, numeric grounding, dry-run, effects & verification."""
+"""Trusted post-approval executor: numeric grounding, dry-run, idempotent effects & verification."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import html
 import inspect
+import json
 import re
+import tempfile
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from contracts.mcp_contracts import (
     BookOvenSlotRequest,
@@ -22,29 +28,24 @@ from contracts.mcp_contracts import (
 )
 from contracts.schemas import (
     DeliveryMode,
-    DeliveryZone,
-    MatchedOrderLine,
     OwnerApprovalCard,
     OwnerDecision,
     PricingBreakdown,
 )
-from src.agent.policy_gate import (
-    AgentPlan,
-    GuardChain,
-    GuardContext,
-    PlanStep,
-    allowed_tools_for_phases,
-    compute_active_phases,
-)
-from src.agent.tools import ToolRegistry, stable_args_hash
-from src.agent.trace import PlannerStuckError, TraceBroadcaster, WatchdogTracker
+from src.agent.trace import TraceBroadcaster
 from src.audit.ledger import AuditLedger
 from src.config import Settings
 from src.engine.menu_matcher import ARABIC_DIGITS
 
 
+def stable_args_hash(payload: dict[str, Any]) -> str:
+    """Deterministic short SHA-256 digest of a tool-argument mapping."""
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 class DryRunReport(BaseModel):
-    """Pre-commit dry-run validation report (B15)."""
+    """Pre-commit dry-run validation report."""
 
     approval_id: str
     passed: bool
@@ -55,7 +56,7 @@ class DryRunReport(BaseModel):
 
 
 class VerificationReport(BaseModel):
-    """Post-execution read-back verification report (B8)."""
+    """Post-execution read-back verification report."""
 
     approval_id: str
     order_id: str
@@ -65,7 +66,6 @@ class VerificationReport(BaseModel):
     compensating_actions: list[str] = Field(default_factory=list)
 
 
-# Arabic number words used to detect ungrounded written-out prices/quantities in replies (B6)
 _AR_NUMBER_WORDS: dict[str, float] = {
     "واحد": 1,
     "واحدة": 1,
@@ -123,7 +123,6 @@ def _normalize_numeric_str(val: float) -> set[str]:
 
 
 def _collect_iso_datetime_tokens(text: str, sink: set[str]) -> None:
-    """Ground day/hour numbers inside ISO timestamps (e.g. ``2026-12-13T16:00``)."""
     for iso in _ISO_DATETIME_RE.findall(text):
         for digits in re.findall(r"\d+", iso):
             sink.add(digits)
@@ -134,10 +133,7 @@ def verify_numeric_grounding(
     reply: str,
     fact_rows: list[dict[str, Any]],
 ) -> tuple[bool, list[str]]:
-    """Verify every numeric price, fee, quantity, date, and time in `reply` against `fact_ledger` (B6).
-
-    Ignores superseded facts (`superseded=True` already filtered by `get_facts_for_plan`).
-    """
+    """Verify every numeric price, fee, quantity, date, and time in `reply` against `fact_ledger`."""
     if not reply.strip():
         return True, []
 
@@ -152,8 +148,7 @@ def verify_numeric_grounding(
             grounded_tokens.add(norm_v)
             for m in _NUM_TOKEN_RE.findall(norm_v):
                 grounded_tokens.add(m)
-                with_dot = float(m)
-                grounded_tokens |= _normalize_numeric_str(with_dot)
+                grounded_tokens |= _normalize_numeric_str(float(m))
             for t in _CLOCK_RE.findall(norm_v):
                 grounded_tokens.add(t)
             for d in _ISO_DATE_RE.findall(norm_v):
@@ -171,29 +166,22 @@ def verify_numeric_grounding(
             _collect_iso_datetime_tokens(dumped, grounded_tokens)
 
     reply_clean = reply.translate(ARABIC_DIGITS)
-    # Remove order/approval IDs and invoice URLs so hexadecimal/numeric IDs don't trigger false alerts
     scrubbed = _APPROVAL_ID_RE.sub(" ", reply_clean)
     scrubbed = _INVOICE_URL_RE.sub(" ", scrubbed)
-
     ungrounded: list[str] = []
 
-    # 1. Explicit ISO dates in reply
     for d in _ISO_DATE_RE.findall(scrubbed):
         if d not in grounded_tokens:
             ungrounded.append(d)
 
-    # 2. Explicit clock times HH:MM in reply
     for t in _CLOCK_LOOSE_RE.findall(scrubbed):
-        hh_mm = t.zfill(5)
-        if hh_mm not in grounded_tokens and t not in grounded_tokens:
+        if t.zfill(5) not in grounded_tokens and t not in grounded_tokens:
             ungrounded.append(t)
 
-    # 3. Numbers adjacent to price/fee/deposit/quantity contexts
     for m in _NUM_GROUP_RE.finditer(scrubbed):
         num_str = m.group(1)
         start, end = max(0, m.start() - 28), min(len(scrubbed), m.end() + 28)
         window = scrubbed[start:end]
-        # Skip already-checked date/time substrings
         if (
             _ISO_DATE_RE.search(window)
             and num_str in window
@@ -206,399 +194,32 @@ def verify_numeric_grounding(
             if tm.zfill(5) in grounded_tokens or tm in grounded_tokens
         ):
             continue
-        if _CURRENCY_UNIT_CONTEXT.search(window):
-            cand_norms = _normalize_numeric_str(float(num_str))
-            if not (cand_norms & grounded_tokens):
-                ungrounded.append(num_str)
+        if _CURRENCY_UNIT_CONTEXT.search(window) and not (
+            _normalize_numeric_str(float(num_str)) & grounded_tokens
+        ):
+            ungrounded.append(num_str)
 
-    # 4. Spelled-out Arabic number words immediately preceding currency/unit
     for word, val, pattern in _AR_NUMBER_WORD_PATTERNS:
-        if pattern.search(scrubbed):
-            cand_norms = _normalize_numeric_str(val)
-            if not (cand_norms & grounded_tokens):
-                ungrounded.append(word)
+        if pattern.search(scrubbed) and not (_normalize_numeric_str(val) & grounded_tokens):
+            ungrounded.append(word)
 
     return len(ungrounded) == 0, ungrounded
 
 
-def _resolve_step_refs(args: dict[str, Any], step_outputs: dict[str, Any]) -> dict[str, Any]:
-    """Hydrate `$step:<step_id>.<field_path>` references from prior executed step outputs."""
-    resolved: dict[str, Any] = {}
-    for k, v in args.items():
-        if isinstance(v, str) and v.startswith("$step:"):
-            expr = v[len("$step:") :]
-            parts = expr.split(".")
-            cur: Any = step_outputs.get(parts[0])
-            for p in parts[1:]:
-                if isinstance(cur, dict):
-                    cur = cur.get(p)
-                else:
-                    cur = None
-                    break
-            resolved[k] = cur
-        else:
-            resolved[k] = v
-    return resolved
-
-
-def _hydrate_implicit_step_args(
-    step: PlanStep,
-    args: dict[str, Any],
-    step_outputs: dict[str, Any],
-) -> dict[str, Any]:
-    """Deterministically backfill omitted `$step:` args from upstream step outputs."""
-    hydrated = dict(args)
-    dep_order = [sid for sid in step.depends_on if sid in step_outputs] + [
-        sid for sid in step_outputs if sid not in step.depends_on
-    ]
-    upstream_lines: list[Any] | None = None
-    upstream_zone_id: str | None = None
-    for sid in dep_order:
-        out = step_outputs.get(sid)
-        if not isinstance(out, dict):
-            continue
-        if upstream_lines is None and isinstance(out.get("matched_lines"), list):
-            upstream_lines = out["matched_lines"]
-        if upstream_zone_id is None and out.get("found") and isinstance(out.get("zone"), dict):
-            zid = out["zone"].get("zone_id")
-            if zid:
-                upstream_zone_id = str(zid)
-
-    if (
-        step.tool in {"price_order", "check_bom", "find_oven_slots", "nearest_slots"}
-        and hydrated.get("lines") is None
-    ):
-        hydrated["lines"] = list(upstream_lines) if upstream_lines is not None else []
-
-    if step.tool == "price_order":
-        if hydrated.get("zone_id") is None and upstream_zone_id:
-            hydrated["zone_id"] = upstream_zone_id
-        if not hydrated.get("delivery_mode"):
-            zid = hydrated.get("zone_id")
-            if zid == "PICKUP":
-                hydrated["delivery_mode"] = "pickup"
-            elif zid:
-                hydrated["delivery_mode"] = "delivery"
-            else:
-                hydrated["delivery_mode"] = "unknown"
-
-    return hydrated
-
-
-class PlanExecutor:
-    """Trusted executor running validated Plans, GuardChains, skeleton, dry-run & verification."""
+class OrderExecutor:
+    """Trusted executor handling pre-commit dry-runs, idempotent effects & post-write verification."""
 
     def __init__(
         self,
         *,
         settings: Settings,
         ledger: AuditLedger,
-        registry: ToolRegistry,
         broadcaster: TraceBroadcaster,
     ) -> None:
         self.settings = settings
         self.ledger = ledger
-        self.registry = registry
         self.broadcaster = broadcaster
-        self.guard_chain = GuardChain(registry)
         self.on_bom_deducted: Any = None
-
-    async def execute_plan_steps(
-        self,
-        *,
-        plan: AgentPlan,
-        thread_id: str,
-        run_id: str,
-        customer_ref: str,
-        is_owner: bool,
-        watchdog: WatchdogTracker,
-    ) -> dict[str, Any]:
-        """Execute validated plan DAG in parallel topological waves via GuardChain + fact_ledger."""
-        active_phases = compute_active_phases(plan.sub_goals) if plan.sub_goals else ["ORDER_BUILD"]
-        allowed = allowed_tools_for_phases(active_phases)
-        ctx = GuardContext(
-            caller="planner",
-            allowed_tools=allowed,
-            approval_id=None,
-            plan_id=plan.plan_id,
-            current_customer_ref=customer_ref,
-            is_owner=is_owner,
-            system_paused=(self.ledger.get_runtime_kv("system_paused") == "true"),
-            ledger=self.ledger,
-            registry=self.registry,
-        )
-
-        remaining: dict[str, PlanStep] = {s.id: s for s in plan.steps}
-        step_outputs: dict[str, Any] = {}
-
-        while remaining:
-            ready = [
-                step
-                for step in remaining.values()
-                if all(dep in step_outputs for dep in step.depends_on)
-            ]
-            if not ready:
-                raise PlannerStuckError("Plan DAG stalled: unsatisfied step dependencies")
-
-            # Phase 1 (synchronous): hydrate, guard, and announce the whole wave.
-            # Phase 2: execute the wave concurrently.
-            prepared: list[tuple[PlanStep, dict[str, Any], str]] = []
-            for step in ready:
-                watchdog.record_step(1)
-                hydrated_args = _resolve_step_refs(step.args, step_outputs)
-                hydrated_args = _hydrate_implicit_step_args(step, hydrated_args, step_outputs)
-                ok, err = self.guard_chain.check(step.tool, hydrated_args, ctx)
-                if not ok:
-                    self.broadcaster.emit(
-                        event_type="guard_blocked",
-                        thread_id=thread_id,
-                        run_id=run_id,
-                        plan_id=plan.plan_id,
-                        model_id=plan.model_used,
-                        payload={"step_id": step.id, "tool": step.tool, "reason": err},
-                    )
-                    raise PermissionError(err or "Guard blocked tool")
-                a_hash = stable_args_hash(hydrated_args)
-                self.broadcaster.emit(
-                    event_type="tool_called",
-                    thread_id=thread_id,
-                    run_id=run_id,
-                    plan_id=plan.plan_id,
-                    model_id=plan.model_used,
-                    payload={"step_id": step.id, "tool": step.tool, "args_hash": a_hash},
-                )
-                prepared.append((step, hydrated_args, a_hash))
-
-            async def _run_prepared(
-                step: PlanStep, hydrated_args: dict[str, Any], a_hash: str
-            ) -> tuple[str, Any]:
-                try:
-                    result = await self.registry.invoke(step.tool, hydrated_args)
-                except ValidationError as exc:
-                    self.broadcaster.emit(
-                        event_type="tool_result",
-                        thread_id=thread_id,
-                        run_id=run_id,
-                        plan_id=plan.plan_id,
-                        model_id=plan.model_used,
-                        payload={
-                            "step_id": step.id,
-                            "tool": step.tool,
-                            "args_hash": a_hash,
-                            "skipped_validation_error": True,
-                        },
-                    )
-                    return step.id, {"skipped": True, "error": str(exc)}
-                self._record_step_facts(
-                    thread_id=thread_id,
-                    plan_id=plan.plan_id,
-                    tool_name=step.tool,
-                    args_hash=a_hash,
-                    result=result,
-                )
-                self.broadcaster.emit(
-                    event_type="tool_result",
-                    thread_id=thread_id,
-                    run_id=run_id,
-                    plan_id=plan.plan_id,
-                    model_id=plan.model_used,
-                    payload={"step_id": step.id, "tool": step.tool, "args_hash": a_hash},
-                )
-                return step.id, result
-
-            batch_results = await asyncio.gather(
-                *(_run_prepared(step, args, a_hash) for step, args, a_hash in prepared)
-            )
-            for sid, res in batch_results:
-                step_outputs[sid] = res
-                remaining.pop(sid, None)
-
-        return step_outputs
-
-    def _step_fact_rows(
-        self,
-        *,
-        thread_id: str,
-        plan_id: str,
-        tool_name: str,
-        args_hash: str,
-        result: Any,
-    ) -> list[dict[str, Any]]:
-        """Build provenance-tagged fact rows for one executed tool result."""
-        rows: list[dict[str, Any]] = []
-
-        def add(fact_key: str, value: Any) -> None:
-            rows.append(
-                {
-                    "thread_id": thread_id,
-                    "plan_id": plan_id,
-                    "fact_key": fact_key,
-                    "value": value,
-                    "tool_name": tool_name,
-                    "args_hash": args_hash,
-                }
-            )
-
-        if not isinstance(result, dict):
-            add(tool_name, result)
-            return rows
-
-        if tool_name == "price_order":
-            for fk in (
-                "subtotal_jod",
-                "delivery_fee_jod",
-                "total_jod",
-                "deposit_required_jod",
-                "remaining_on_delivery_jod",
-                "discount_applied_jod",
-            ):
-                if fk in result:
-                    add(fk, result[fk])
-        elif tool_name == "match_menu":
-            for line in result.get("matched_lines") or []:
-                add(
-                    f"item:{line['item_id']}",
-                    {
-                        "name_ar": line["name_ar"],
-                        "quantity": line["quantity"],
-                        "unit_price_jod": line["unit_price_jod"],
-                        "line_total_jod": line["line_total_jod"],
-                    },
-                )
-            for item in result.get("inquiry_matches") or []:
-                add(
-                    f"catalog:{item['item_id']}",
-                    {"name_ar": item["name_ar"], "price_jod": item["price_jod"]},
-                )
-        elif tool_name == "lookup_zone_fee":
-            z = result.get("zone")
-            if isinstance(z, dict):
-                add(
-                    f"zone:{z['zone_id']}",
-                    {
-                        "name_ar": z["name_ar"],
-                        "fee_jod": z["fee_jod"],
-                        "available": z["available"],
-                        "estimated_minutes": z.get("estimated_minutes"),
-                    },
-                )
-        elif tool_name == "check_bom":
-            add("bom_sufficient", bool(result.get("sufficient", True)))
-            add("bom_shortages_count", len(result.get("shortages") or []))
-        elif tool_name == "find_oven_slots":
-            add("oven_slot_start", result.get("requested_slot_start"))
-            add("oven_slot_available", bool(result.get("available", False)))
-        elif tool_name == "nearest_slots":
-            add("nearest_slots", result.get("suggested_slots") or [])
-
-        return rows
-
-    def _record_step_facts(
-        self,
-        *,
-        thread_id: str,
-        plan_id: str,
-        tool_name: str,
-        args_hash: str,
-        result: Any,
-    ) -> None:
-        """Persist structured tool outputs into `fact_ledger` (one transaction)."""
-        self.ledger.record_facts_batch(
-            self._step_fact_rows(
-                thread_id=thread_id,
-                plan_id=plan_id,
-                tool_name=tool_name,
-                args_hash=args_hash,
-                result=result,
-            )
-        )
-
-    async def enforce_mandatory_skeleton(
-        self,
-        *,
-        plan: AgentPlan,
-        matched_lines: list[MatchedOrderLine],
-        delivery_mode: DeliveryMode,
-        zone: DeliveryZone | None,
-        date_raw: str | None,
-        time_raw: str | None,
-        thread_id: str,
-        run_id: str,
-        customer_ref: str,
-        watchdog: WatchdogTracker,
-    ) -> dict[str, Any]:
-        """Mandatory Completeness Gate (B5): executor guarantees price, deposit, slot & BOM exist."""
-        if not matched_lines:
-            return {}
-
-        ctx = GuardContext(
-            caller="executor_skeleton",
-            allowed_tools=frozenset(),
-            approval_id=None,
-            plan_id=plan.plan_id,
-            current_customer_ref=customer_ref,
-            is_owner=False,
-            system_paused=False,
-            ledger=self.ledger,
-            registry=self.registry,
-        )
-        lines_dicts = [m.model_dump() for m in matched_lines]
-        out: dict[str, Any] = {}
-
-        # Price, BOM, and slot depend only on matched_lines/zone/date; they are
-        # independent and run concurrently. Facts are written once afterwards.
-        watchdog.record_step(3)
-
-        async def _price() -> tuple[dict[str, Any], dict[str, Any]]:
-            p_args = {
-                "lines": lines_dicts,
-                "delivery_mode": delivery_mode,
-                "zone_id": zone.zone_id if zone else None,
-            }
-            ok, err = self.guard_chain.check("price_order", p_args, ctx)
-            if not ok:
-                raise PermissionError(err or "Skeleton price_order blocked")
-            return await self.registry.invoke("price_order", p_args), p_args
-
-        async def _bom() -> tuple[dict[str, Any], dict[str, Any]]:
-            b_args = {"lines": lines_dicts}
-            ok, err = self.guard_chain.check("check_bom", b_args, ctx)
-            if not ok:
-                raise PermissionError(err or "Skeleton check_bom blocked")
-            return await self.registry.invoke("check_bom", b_args), b_args
-
-        async def _slot() -> tuple[dict[str, Any], dict[str, Any]]:
-            s_args = {"lines": lines_dicts, "date_raw": date_raw, "time_raw": time_raw}
-            ok, err = self.guard_chain.check("find_oven_slots", s_args, ctx)
-            if not ok:
-                raise PermissionError(err or "Skeleton find_oven_slots blocked")
-            return await self.registry.invoke("find_oven_slots", s_args), s_args
-
-        (p_res, p_args), (b_res, b_args), (s_res, s_args) = await asyncio.gather(
-            _price(), _bom(), _slot()
-        )
-
-        fact_rows: list[dict[str, Any]] = []
-        for tool_name, tool_args, tool_res in (
-            ("price_order", p_args, p_res),
-            ("check_bom", b_args, b_res),
-            ("find_oven_slots", s_args, s_res),
-        ):
-            fact_rows.extend(
-                self._step_fact_rows(
-                    thread_id=thread_id,
-                    plan_id=plan.plan_id,
-                    tool_name=tool_name,
-                    args_hash=stable_args_hash(tool_args),
-                    result=tool_res,
-                )
-            )
-        self.ledger.record_facts_batch(fact_rows)
-        out["pricing"] = p_res
-        out["inventory_check"] = b_res
-        out["oven_slot"] = s_res
-
-        return out
 
     async def run_dry_run(
         self,
@@ -610,43 +231,58 @@ class PlanExecutor:
         final_pricing: PricingBreakdown,
         gateway: Any,
     ) -> DryRunReport:
-        """Dry-run validation before committing external writes (B15)."""
-        errors: list[str] = []
+        """Validate pause state, pricing integrity, oven capacity, inventory & PDF layout."""
         checks: list[dict[str, Any]] = []
+        errors: list[str] = []
 
-        paused = self.ledger.get_runtime_kv("system_paused") == "true"
-        if paused:
-            errors.append("System is paused by owner (/pause)")
-            checks.append({"check": "kill_switch", "ok": False})
+        if self.ledger.get_runtime_kv("system_paused") == "true":
             return DryRunReport(
                 approval_id=card.approval_id,
                 passed=False,
                 paused=True,
-                checks=checks,
-                errors=errors,
+                checks=[{"check": "system_paused", "ok": False}],
+                errors=["System is currently paused via /pause"],
             )
-        checks.append({"check": "kill_switch", "ok": True})
+        checks.append({"check": "system_paused", "ok": True})
+
+        if final_pricing.total_jod < 0 or final_pricing.deposit_required_jod < 0:
+            errors.append("Negative pricing/deposit value rejected by dry-run")
+        checks.append({"check": "pricing_non_negative", "ok": len(errors) == 0})
 
         order_id = card.existing_order_id or card.approval_id
-        # Re-check oven availability (ignoring own order_id if already committed on replay!)
-        oven_effect = self.ledger.get_effect(card.approval_id, "book_oven_slot")
-        if not (oven_effect and oven_effect.get("status") == "committed"):
-            bookings = await gateway.list_oven_bookings()
-            other_bookings = [b for b in bookings if b.get("order_id") != order_id]
-            from datetime import datetime
+        existing_cal_eff = self.ledger.get_effect(card.approval_id, "book_oven_slot")
+        already_booked = bool(existing_cal_eff and existing_cal_eff.get("status") == "committed")
 
+        if not already_booked and card.oven_slot is not None:
             try:
-                s_dt = datetime.fromisoformat(slot_start)
-                used = self.registry.scheduler._used_units_in_window(s_dt, other_bookings)
-                req_units = card.oven_slot.required_oven_units if card.oven_slot else 1
-                max_u = self.registry.scheduler.max_oven_units
-                slot_ok = (used + req_units) <= max_u
+                bookings = await gateway.list_oven_bookings()
+                req_start = datetime.fromisoformat(slot_start)
+                req_end = datetime.fromisoformat(slot_end)
+                used = 0
+                for b in bookings:
+                    if b.get("order_id") == order_id:
+                        continue
+                    try:
+                        bs = datetime.fromisoformat(str(b["slot_start"]))
+                        be = datetime.fromisoformat(str(b["slot_end"]))
+                        if bs < req_end and req_start < be:
+                            used += int(b.get("required_oven_units", b.get("required_units", 1)))
+                    except (KeyError, ValueError):
+                        continue
+                req_units = card.oven_slot.required_oven_units
+                slot_ok = (used + req_units) <= self.settings.max_oven_units_per_slot
                 checks.append(
-                    {"check": "live_oven_capacity", "ok": slot_ok, "used": used, "req": req_units}
+                    {
+                        "check": "live_oven_capacity",
+                        "ok": slot_ok,
+                        "used": used,
+                        "required": req_units,
+                        "max": self.settings.max_oven_units_per_slot,
+                    }
                 )
-                if not slot_ok and decision.action == "approve":
+                if not slot_ok:
                     errors.append(
-                        f"Oven slot capacity is unavailable at commit time ({used}+{req_units} > {max_u})"
+                        f"Oven capacity exceeded at commit time ({used}+{req_units}/{self.settings.max_oven_units_per_slot})"
                     )
             except ValueError as exc:
                 checks.append({"check": "live_oven_capacity", "ok": False, "error": str(exc)})
@@ -655,15 +291,12 @@ class PlanExecutor:
                 {"check": "live_oven_capacity", "ok": True, "replayed_already_committed": True}
             )
 
-        # Re-check inventory availability
         stock = await gateway.read_inventory()
         checks.append({"check": "live_inventory_read", "ok": len(stock) > 0, "items": len(stock)})
 
-        # Render invoice PDF in memory to prove PDF layout succeeds before writing
         pdf_preview_bytes = 0
         if card.lines:
             try:
-                from contracts.mcp_contracts import GenerateInvoiceRequest
                 from src.mcp_servers.invoice_server import InvoiceBackend
 
                 inv_req = GenerateInvoiceRequest(
@@ -674,14 +307,12 @@ class PlanExecutor:
                     customer_phone=card.customer_phone,
                     delivery_mode=decision.edited_delivery_mode or card.delivery_mode,
                     delivery_zone=card.delivery_zone,
+                    delivery_address=card.delivery_address,
                     scheduled_slot_start=slot_start,
                     lines=card.lines,
                     pricing=final_pricing,
-                    allergy_notes=card.allergy_banner,
                     owner_notes=decision.edited_notes,
                 )
-                import tempfile
-
                 with tempfile.TemporaryDirectory() as tmp_inv_dir:
                     tmp_settings = self.settings.model_copy(
                         update={"invoice_output_dir": tmp_inv_dir}
@@ -724,7 +355,7 @@ class PlanExecutor:
         customer_chat_id: str | None,
         simulate_crash_after_effect: str | None = None,
     ) -> dict[str, Any]:
-        """Execute approved write effects idempotently through the `effects` table (D3, D7)."""
+        """Execute approved write effects idempotently through the `effects` table."""
         order_id = card.existing_order_id or card.approval_id
         invoice_res: dict[str, Any] | None = None
         order_res: dict[str, Any] | None = None
@@ -732,7 +363,6 @@ class PlanExecutor:
         dispatches: list[dict[str, Any]] = []
 
         async def _compensate_committed(reason: str) -> None:
-            # Compensate reversible prior effects on commit-time race or partial failure
             up_eff = self.ledger.get_effect(card.approval_id, "upsert_order")
             if up_eff and up_eff.get("status") == "committed":
                 await gateway.upsert_order(
@@ -790,7 +420,6 @@ class PlanExecutor:
                     scheduled_slot_start=slot_start,
                     lines=card.lines,
                     pricing=final_pricing,
-                    allergy_notes=card.allergy_banner,
                     owner_notes=decision.edited_notes,
                 )
             )
@@ -802,7 +431,7 @@ class PlanExecutor:
             )
 
         if simulate_crash_after_effect == "generate_invoice":
-            raise RuntimeError("Simulated crash after generate_invoice for D7 recovery test")
+            raise RuntimeError("Simulated crash after generate_invoice for recovery test")
 
         # Effect 2: Upsert order record
         eff2_state = self.ledger.claim_effect(
@@ -829,8 +458,6 @@ class PlanExecutor:
                     scheduled_slot_end=slot_end,
                     lines=card.lines,
                     pricing=final_pricing,
-                    allergy_flag=bool(card.allergy_banner),
-                    allergy_notes=card.allergy_banner,
                     owner_notes=decision.edited_notes,
                     invoice_path=(invoice_res or {}).get("pdf_path"),
                 )
@@ -843,7 +470,7 @@ class PlanExecutor:
             )
 
         if simulate_crash_after_effect == "upsert_order":
-            raise RuntimeError("Simulated crash after upsert_order for D7 recovery test")
+            raise RuntimeError("Simulated crash after upsert_order for recovery test")
 
         # Effect 3: Deduct BOM inventory
         if card.inventory and card.inventory.requirements:
@@ -871,9 +498,9 @@ class PlanExecutor:
                         await self.on_bom_deducted(ded_res)
 
         if simulate_crash_after_effect == "deduct_inventory_bom":
-            raise RuntimeError("Simulated crash after deduct_inventory_bom for D7 recovery test")
+            raise RuntimeError("Simulated crash after deduct_inventory_bom for recovery test")
 
-        # Effect 4: Book oven slot (with commit-time race re-check!)
+        # Effect 4: Book oven slot
         eff4_state = self.ledger.claim_effect(
             run_id=card.run_id,
             approval_id=card.approval_id,
@@ -914,7 +541,7 @@ class PlanExecutor:
                 raise
 
         if simulate_crash_after_effect == "book_oven_slot":
-            raise RuntimeError("Simulated crash after book_oven_slot for D7 recovery test")
+            raise RuntimeError("Simulated crash after book_oven_slot for recovery test")
 
         # Effect 5 & 6: Customer notification + Invoice PDF send
         if inspect.iscoroutinefunction(reply_builder):
@@ -945,8 +572,6 @@ class PlanExecutor:
         else:
             if card.channel == "telegram":
                 if customer_chat_id:
-                    import html
-
                     d_txt = await gateway.send_telegram_text(
                         SendTelegramTextRequest(
                             chat_id=customer_chat_id,
@@ -997,8 +622,6 @@ class PlanExecutor:
         else:
             if card.channel == "telegram":
                 if customer_chat_id and invoice_res:
-                    import html
-
                     d_doc = await gateway.send_telegram_document(
                         SendTelegramDocumentRequest(
                             chat_id=customer_chat_id,
@@ -1057,12 +680,11 @@ class PlanExecutor:
         invoice_result: dict[str, Any] | None,
         gateway: Any,
     ) -> VerificationReport:
-        """Post-execution read-back verification across Sheets, Calendar, Invoice & Messaging (B8)."""
+        """Post-execution read-back verification across Orders, Calendar, Invoice & Messaging."""
         checks: list[dict[str, Any]] = []
         failures: list[str] = []
         compensating: list[str] = []
 
-        # 1. Read back order from Sheets/SQLite
         orders, bookings = await asyncio.gather(gateway.list_orders(), gateway.list_oven_bookings())
         found_order = next((o for o in orders if o.get("order_id") == order_id), None)
         if found_order and found_order.get("status") == "confirmed":
@@ -1072,7 +694,6 @@ class PlanExecutor:
             checks.append({"target": "orders_store", "ok": False})
             compensating.append(f"Retry upsert_order for {order_id}")
 
-        # 2. Read back oven booking from Calendar
         found_booking = next((b for b in bookings if b.get("order_id") == order_id), None)
         if found_booking:
             checks.append(
@@ -1086,10 +707,6 @@ class PlanExecutor:
             failures.append(f"Oven calendar booking missing for {order_id}")
             checks.append({"target": "oven_calendar", "ok": False})
             compensating.append(f"Re-book oven slot for {order_id} or notify owner")
-
-        # 3. Verify PDF file on disk & SHA-256
-        import hashlib
-        from pathlib import Path
 
         if invoice_result and invoice_result.get("pdf_path"):
             pdf_p = Path(str(invoice_result["pdf_path"]))
@@ -1107,7 +724,6 @@ class PlanExecutor:
                 checks.append({"target": "arabic_pdf_invoice", "ok": False})
                 compensating.append("Regenerate Arabic PDF invoice")
 
-        # 4. Verify message dispatch effect proof
         msg_eff = self.ledger.get_effect(approval_id, "send_customer_confirmation")
         if msg_eff and msg_eff.get("status") == "committed" and msg_eff.get("external_id"):
             checks.append(
@@ -1130,3 +746,6 @@ class PlanExecutor:
             failures=failures,
             compensating_actions=compensating,
         )
+
+
+PlanExecutor = OrderExecutor

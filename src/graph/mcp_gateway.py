@@ -68,6 +68,13 @@ class MCPToolGateway:
         self._menu_catalog_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
         self._delivery_zones_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
 
+    def invalidate_caches(self) -> None:
+        """Drop in-process catalog, zone, and sheets JSON caches immediately."""
+        self._menu_catalog_cache = None
+        self._delivery_zones_cache = None
+        if hasattr(self._sheets_backend, "_json_cache"):
+            self._sheets_backend._json_cache.clear()
+
     @staticmethod
     def _file_version(path: Path) -> tuple[int, int]:
         st = path.stat()
