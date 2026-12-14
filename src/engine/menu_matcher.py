@@ -66,6 +66,12 @@ def normalize_arabic(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+@lru_cache(maxsize=64)
+def _norm_markers(markers: tuple[str, ...]) -> tuple[str, ...]:
+    """Normalise marker phrases the same way as queries so ئ/ة/أ spellings still match."""
+    return tuple(dict.fromkeys((*markers, *(normalize_arabic(m) for m in markers))))
+
+
 AMBIGUOUS_CAKE_QUERIES: frozenset[str] = frozenset(
     {
         "كيك",
@@ -502,7 +508,7 @@ class MenuMatcher:
             "complete menu",
             "whole menu",
         )
-        return any(m in norm_q or m in low_q for m in markers)
+        return any(m in norm_q or m in low_q for m in _norm_markers(markers))
 
     @classmethod
     def is_menu_browse_request(cls, query_text: str) -> bool:
@@ -520,13 +526,27 @@ class MenuMatcher:
             "عندكم ايه",
             "عندكو ايه",
             "المنيو",
+            "منيو",
+            "مينيو",
+            "المينيو",
             "القائمه",
+            "قائمه",
+            "قايمه",
+            "كاتالوج",
             "قائمه الاسعار",
+            "ايش عندكم",
+            "وش عندكم",
+            "شو الاصناف",
+            "ايه الاصناف",
+            "وريني الاصناف",
+            "اعرض الاصناف",
             "what do you have",
             "your menu",
             "show menu",
+            "the menu",
+            "menu please",
         )
-        return any(m in norm_q or m in low_q for m in browse_markers) or low_q.strip() in {
+        return any(m in norm_q or m in low_q for m in _norm_markers(browse_markers)) or low_q.strip() in {
             "menu",
             "catalog",
         }
