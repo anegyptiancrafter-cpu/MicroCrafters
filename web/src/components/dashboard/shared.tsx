@@ -7,15 +7,20 @@ import { useLocale } from '../../lib/i18n';
 import { Badge, Button } from '../ui/ui';
 
 export function StatCard({ label, value, hint, tone = 'neutral', icon }: { label: string; value: string; hint?: string; tone?: 'neutral' | 'brand' | 'bad'; icon: React.ReactNode }) {
-  const ring = tone === 'brand' ? 'bg-brand-50 text-brand-600' : tone === 'bad' ? 'bg-bad-bg text-bad' : 'bg-cream-2 text-body';
+  const ring =
+    tone === 'brand'
+      ? 'bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-100'
+      : tone === 'bad'
+        ? 'bg-bad-bg text-bad'
+        : 'bg-cream-2 text-body';
   return (
     <div className="rounded-[var(--radius-card)] border border-line bg-white p-5 shadow-card">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-muted">{label}</p>
         <span className={`grid size-9 place-items-center rounded-xl ${ring}`}>{icon}</span>
       </div>
-      <p className="mt-3 text-[1.9rem] font-bold leading-none text-ink tabular">{value}</p>
-      {hint && <p className="mt-2 text-sm text-muted">{hint}</p>}
+      <p className="mt-3.5 text-[1.85rem] font-bold leading-none text-ink tabular">{value}</p>
+      {hint && <p className="mt-2 text-xs text-muted">{hint}</p>}
     </div>
   );
 }
@@ -112,8 +117,8 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
 
       {error && <p role="alert" className="mt-3 text-sm text-bad">{error}</p>}
       <div className="mt-4 flex gap-2.5">
-        <Button className="flex-1 bg-ok hover:bg-[#3f7a4e] shadow-none" onClick={() => decide('approve')} disabled={busy !== null}>
-          <Check size={18} aria-hidden />{busy === 'approve' ? '...' : t('appr.approve')}
+        <Button className="flex-1 bg-ok hover:bg-[#23593e] shadow-none" onClick={() => decide('approve')} disabled={busy !== null}>
+          <Check size={17} aria-hidden />{busy === 'approve' ? '...' : t('appr.approve')}
         </Button>
         <Button variant="danger" className="flex-1" onClick={() => decide('reject')} disabled={busy !== null}>
           <X size={18} aria-hidden />{busy === 'reject' ? '...' : t('appr.reject')}

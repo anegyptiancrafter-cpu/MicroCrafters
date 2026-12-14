@@ -5,41 +5,42 @@
 @import "@fontsource/ibm-plex-sans-arabic/600.css";
 @import "@fontsource/ibm-plex-sans-arabic/700.css";
 
-/* Design tokens: one source of truth. Warm bakery palette on cream, espresso chrome. */
+/* WASLA Design System: warm alabaster stone, obsidian chrome, burnished saffron-gold. */
 @theme {
   --font-sans: "IBM Plex Sans Arabic", system-ui, "Segoe UI", Tahoma, sans-serif;
 
-  --color-brand-50: #fdebdd;
-  --color-brand-100: #f9d3b6;
-  --color-brand-500: #e06b22;
-  --color-brand-600: #c2571a;
-  --color-brand-700: #9f4614;
+  --color-brand-50: #fdf6e9;
+  --color-brand-100: #f6e2be;
+  --color-brand-400: #eea43e;
+  --color-brand-500: #da8b26;
+  --color-brand-600: #b36713;
+  --color-brand-700: #8d4e0b;
 
-  --color-espresso: #2b1b12;
-  --color-espresso-2: #3a271b;
-  --color-espresso-3: #4b3425;
+  --color-espresso: #11100e;
+  --color-espresso-2: #1a1815;
+  --color-espresso-3: #272420;
 
-  --color-cream: #fbf6ee;
-  --color-cream-2: #f4ebdb;
-  --color-line: #eadfcf;
-  --color-line-strong: #d9c9b3;
+  --color-cream: #faf8f4;
+  --color-cream-2: #f3efe7;
+  --color-line: #e7e1d6;
+  --color-line-strong: #d4cbb9;
 
-  --color-ink: #24160e;
-  --color-body: #4a382c;
-  --color-muted: #8a7667;
+  --color-ink: #141210;
+  --color-body: #49423a;
+  --color-muted: #7c7368;
 
-  --color-ok: #4c8a5b;
-  --color-ok-bg: #e8f3ea;
-  --color-warn: #b57a0c;
-  --color-warn-bg: #fdf2d6;
-  --color-bad: #b83a32;
-  --color-bad-bg: #fbe6e3;
-  --color-info: #3c6e9e;
-  --color-info-bg: #e5eef6;
+  --color-ok: #2d6e4e;
+  --color-ok-bg: #e8f3ec;
+  --color-warn: #a3650a;
+  --color-warn-bg: #fcf1d6;
+  --color-bad: #b23830;
+  --color-bad-bg: #fbe6e4;
+  --color-info: #2f5f8e;
+  --color-info-bg: #e6eff7;
 
-  --radius-card: 16px;
-  --shadow-card: 0 1px 2px rgb(43 27 18 / 0.05), 0 6px 18px -8px rgb(43 27 18 / 0.12);
-  --shadow-pop: 0 18px 48px -14px rgb(43 27 18 / 0.35);
+  --radius-card: 14px;
+  --shadow-card: 0 1px 2px rgb(17 16 14 / 0.04), 0 8px 24px -14px rgb(17 16 14 / 0.12);
+  --shadow-pop: 0 24px 64px -20px rgb(17 16 14 / 0.38);
 }
 
 html {
@@ -48,19 +49,67 @@ html {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  scroll-behavior: smooth;
 }
-body { margin: 0; min-height: 100vh; }
-@layer base {
-  h1, h2, h3, h4 { color: var(--color-ink); letter-spacing: 0; }
-}
-:focus-visible { outline: 2px solid var(--color-brand-600); outline-offset: 2px; border-radius: 6px; }
-::selection { background: var(--color-brand-100); }
-.tabular { font-variant-numeric: tabular-nums; }
 
-@keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 rgb(224 107 34 / 0.45); } 100% { box-shadow: 0 0 0 14px rgb(224 107 34 / 0); } }
-@keyframes wave { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
-.reveal { animation: rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both; }
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+@layer base {
+  h1, h2, h3, h4 {
+    color: var(--color-ink);
+    letter-spacing: -0.01em;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-brand-600);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+::selection {
+  background: var(--color-brand-100);
+  color: var(--color-ink);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Architectural hairline grid overlay for dark obsidian brand panels */
+.obsidian-grid {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 rgb(178 56 48 / 0.4); }
+  100% { box-shadow: 0 0 0 12px rgb(178 56 48 / 0); }
+}
+
+@keyframes wave {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.reveal {
+  animation: rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }

@@ -58,7 +58,7 @@ export default function Signup() {
         <div>
           <div className="relative">
             <Field label={t('f.password')} type={show ? 'text' : 'password'} dir="ltr" autoComplete="new-password" value={form.password} onChange={set('password')} required hint={t('pw.hint')} />
-            <button type="button" onClick={() => setShow((s) => !s)} className="absolute right-3 top-[2.45rem] grid size-8 place-items-center rounded-md text-muted hover:bg-cream-2" aria-label={show ? t('f.hide') : t('f.show')}>
+            <button type="button" onClick={() => setShow((s) => !s)} className="absolute right-3 top-[2.3rem] grid size-8 place-items-center rounded-md text-muted hover:bg-cream-2" aria-label={show ? t('f.hide') : t('f.show')}>
               {show ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>

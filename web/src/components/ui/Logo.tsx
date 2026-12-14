@@ -1,19 +1,39 @@
-export function LogoMark({ size = 36 }: { size?: number }) {
+import waslaIcon from '../../assets/wasla-icon.png';
+import { useLocale } from '../../lib/i18n';
+
+export function LogoMark({ size = 36, className = '' }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden>
-      <rect width="64" height="64" rx="16" fill="#2B1B12" />
-      <path d="M14 40c0-10 8-18 18-18s18 8 18 18v4H14z" fill="#E06B22" />
-      <path d="M22 36v8M28 32v12M34 34v10M40 30v14" stroke="#FBF6EE" strokeWidth="3" strokeLinecap="round" />
-    </svg>
+    <img
+      src={waslaIcon}
+      alt="WASLA"
+      width={size}
+      height={size}
+      className={`shrink-0 rounded-[22%] object-cover ring-1 ring-black/10 ${className}`}
+      style={{ width: size, height: size }}
+    />
   );
 }
 
-export function Logo({ light = false }: { light?: boolean }) {
+export function Logo({ light = false, showSub = true }: { light?: boolean; showSub?: boolean }) {
+  const { locale } = useLocale();
   return (
-    <span className="inline-flex items-center gap-2.5">
-      <LogoMark />
-      <span className={`text-xl font-bold tracking-tight ${light ? 'text-cream' : 'text-ink'}`} dir="ltr">
-        Micro<span className="text-brand-500">Craft</span>
+    <span className="inline-flex items-center gap-3 select-none">
+      <LogoMark
+        size={38}
+        className={light ? 'ring-white/15 shadow-sm' : 'ring-black/10 shadow-[0_4px_12px_-4px_rgb(17_16_14/0.35)]'}
+      />
+      <span className="flex flex-col leading-none">
+        <span
+          className={`text-[1.08rem] font-bold tracking-[0.14em] ${light ? 'text-cream' : 'text-ink'}`}
+          dir="ltr"
+        >
+          WASLA
+        </span>
+        {showSub && (
+          <span className={`mt-1 text-[11px] font-medium ${light ? 'text-brand-400/90' : 'text-muted'}`}>
+            {locale === 'ar' ? 'وصلة للحلويات' : 'Sweet Shop Ops'}
+          </span>
+        )}
       </span>
     </span>
   );

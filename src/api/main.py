@@ -155,9 +155,9 @@ def create_app(
             await shutdown_runtime(application)
 
     application = FastAPI(
-        title="MicroCraft (من الفويس إلى الطلبية)",
+        title="WASLA — وصلة (من الفويس إلى الطلبية)",
         version="0.3.0",
-        description="Voice-to-order AI agent for Jordanian home bakeries (Telegram primary + WhatsApp)",
+        description="Voice-to-order AI agent for Jordanian sweet shops & home bakeries (Telegram primary + WhatsApp)",
         lifespan=lifespan,
     )
 

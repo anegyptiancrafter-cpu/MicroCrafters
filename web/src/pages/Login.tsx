@@ -56,7 +56,7 @@ export default function Login() {
         <Field label={t('f.email')} type="email" autoComplete="email" inputMode="email" dir="ltr" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="owner@bakery.jo" />
         <div className="relative">
           <Field label={t('f.password')} type={show ? 'text' : 'password'} autoComplete="current-password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          <button type="button" onClick={() => setShow((s) => !s)} className="absolute right-3 top-[2.45rem] grid size-8 place-items-center rounded-md text-muted hover:bg-cream-2" aria-label={show ? t('f.hide') : t('f.show')}>
+          <button type="button" onClick={() => setShow((s) => !s)} className="absolute right-3 top-[2.3rem] grid size-8 place-items-center rounded-md text-muted hover:bg-cream-2" aria-label={show ? t('f.hide') : t('f.show')}>
             {show ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
         </div>

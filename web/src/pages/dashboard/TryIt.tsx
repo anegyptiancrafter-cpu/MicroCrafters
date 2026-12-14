@@ -107,23 +107,23 @@ export default function Assistant() {
         <button onClick={reset} className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-body hover:bg-cream-2"><RotateCcw size={15} aria-hidden />{t('try.reset')}</button>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto bg-[#f6efe2] px-4 py-5" aria-live="polite">
+      <div className="flex-1 space-y-3 overflow-y-auto bg-[#f4f0e8] px-4 py-5" aria-live="polite">
         {msgs.length === 0 && (
           <div className="mx-auto max-w-md pt-6 text-center">
             <p className="font-semibold text-ink">{t('try.empty')}</p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               {samples.map((s) => (
-                <button key={s} onClick={() => setText(s)} className="rounded-full border border-line-strong bg-white px-3.5 py-1.5 text-sm text-body hover:bg-cream-2">{s}</button>
+                <button key={s} onClick={() => setText(s)} className="rounded-full border border-line-strong bg-white px-3.5 py-1.5 text-sm text-body transition-colors hover:border-espresso/30 hover:bg-cream cursor-pointer">{s}</button>
               ))}
             </div>
           </div>
         )}
         {msgs.map((m) => (
           <div key={m.id} className={`flex ${m.from === 'me' ? 'justify-start' : 'justify-end'}`}>
-            <div className={`max-w-[82%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 leading-7 shadow-sm ${m.from === 'me' ? 'rounded-ss-sm bg-[#dcf3c6] text-ink' : 'rounded-se-sm bg-white text-ink'}`}>
-              {m.voice && <Mic size={14} className="me-1.5 inline text-ok" aria-hidden />}
+            <div className={`max-w-[82%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 leading-7 shadow-xs ${m.from === 'me' ? 'rounded-ss-sm bg-espresso text-cream' : 'rounded-se-sm border border-line bg-white text-ink'}`}>
+              {m.voice && <Mic size={14} className="me-1.5 inline text-brand-400" aria-hidden />}
               {m.text}
-                          </div>
+            </div>
           </div>
         ))}
         {busy && <div className="flex justify-end"><div className="rounded-2xl bg-white px-4 py-3 shadow-sm"><Spinner /></div></div>}

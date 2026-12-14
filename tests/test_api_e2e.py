@@ -45,7 +45,7 @@ def test_fastapi_e2e_console_audio_hitl_and_pdf_download(tmp_path: Path) -> None
 
         ui = client.get("/console")
         assert ui.status_code == 200
-        assert "MicroCraft" in ui.text
+        assert "WASLA" in ui.text
 
         # Path 1: Fast Inquiry
         inq = client.post(
