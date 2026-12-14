@@ -102,9 +102,9 @@ export const api = {
   summary: () => request<Summary>('/api/dashboard/summary'),
   inventory: () => request<InventoryRow[]>('/api/dashboard/inventory'),
   approvals: () => request<ApprovalCard[]>('/api/dashboard/approvals'),
-  decide: (id: string, action: 'approve' | 'reject', reason?: string) =>
+  decide: (id: string, action: 'approve' | 'reject', reason?: string, slot_start?: string) =>
     request<Record<string, unknown>>(`/api/dashboard/approvals/${encodeURIComponent(id)}/decision`, {
-      method: 'POST', body: JSON.stringify({ action, reason }),
+      method: 'POST', body: JSON.stringify({ action, reason, slot_start }),
     }),
   orders: () => request<Order[]>('/api/dashboard/orders'),
   telegramLink: () => request<{ code: string; bot_username: string | null; url: string | null }>('/api/dashboard/telegram-link'),

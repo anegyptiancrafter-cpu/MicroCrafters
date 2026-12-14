@@ -30,14 +30,18 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function decide(action: 'approve' | 'reject') {
+  const [ovenFull, setOvenFull] = useState<{ next: string | null } | null>(null);
+
+  async function decide(action: 'approve' | 'reject', slot?: string) {
     setBusy(action);
     setError(null);
     try {
-      await api.decide(card.approval_id, action);
+      await api.decide(card.approval_id, action, action === 'reject' && ovenFull ? t('appr.ovenReason') : undefined, slot);
       onDone();
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'oven_full') {
+      if (e instanceof ApiError && e.code.startsWith('oven_full')) {
+        const next = e.code.split(':').slice(1).join(':');
+        setOvenFull({ next: next && next !== 'None' ? next : null });
         setError(t('appr.ovenFull'));
       } else {
         setError(e instanceof ApiError && e.status === 409 ? t('appr.already') : t('err.generic'));
@@ -128,6 +132,11 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
           <X size={18} aria-hidden />{busy === 'reject' ? '...' : t('appr.reject')}
         </Button>
       </div>
+      {ovenFull?.next && (
+        <Button variant="secondary" className="mt-2.5 w-full" onClick={() => decide('approve', ovenFull.next!)} disabled={busy !== null}>
+          {t('appr.useNextSlot')} {dateTime(ovenFull.next, locale)}
+        </Button>
+      )}
       {compact && <Link to="/dashboard/approvals" className="mt-3 block text-center text-sm font-medium text-brand-600 hover:underline">{t('appr.details')}</Link>}
     </article>
   );
