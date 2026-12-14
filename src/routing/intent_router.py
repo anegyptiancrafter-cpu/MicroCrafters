@@ -162,6 +162,20 @@ _INQUIRY_MARKERS = (
     "bkm",
 )
 
+_INQUIRY_MARKERS = tuple(
+    dict.fromkeys(
+        (
+            *_INQUIRY_MARKERS,
+            *(normalize_arabic(m) for m in _INQUIRY_MARKERS),
+            "مينيو",
+            "المينيو",
+            "قايمه",
+            "كاتالوج",
+            "وش عندكم",
+        )
+    )
+)
+
 _ORDER_VERBS = (
     "بدي",
     "بدنا",
