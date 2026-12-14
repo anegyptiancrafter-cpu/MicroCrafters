@@ -279,3 +279,102 @@ def test_full_oven_offers_next_free_slot_and_approves_there(tmp_path: Path) -> N
         assert ok.status_code == 200, ok.text
         orders = client.get("/api/dashboard/orders", headers=headers).json()
         assert orders and orders[0]["status"] == "confirmed"
+
+
+def _tg_order(client: TestClient, tenant: str, chat: int, base: int) -> dict[str, Any]:
+    def send(uid: int, text: str) -> dict[str, Any]:
+        return client.post(
+            "/webhook/telegram",
+            headers=HDR,
+            json={
+                "update_id": uid,
+                "message": {
+                    "message_id": uid,
+                    "chat": {"id": chat, "type": "private"},
+                    "from": {"id": chat, "first_name": "Cust"},
+                    "text": text,
+                },
+            },
+        ).json()["result"]
+
+    send(base, f"/start {tenant}")
+    send(base + 1, "بدي صينية كنافة لبكرا العصر استلام من المطبخ اسمي سيف")
+    return send(base + 2, "تأكيد")["approval_card"]
+
+
+def test_stale_card_can_be_rejected_and_stops_resurfacing(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from src.tenancy import tenant_scope
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    app = create_app(_tg_settings(tmp_path), telegram_transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/auth/signup",
+            json={"bakery_name": "مخبز", "owner_name": "owner", "email": "st@example.com", "password": "correct-horse-1"},
+        )
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        tenant = tenant_for_user(r.json()["user"]["user_id"])
+        aid = _tg_order(client, tenant, 5550006, 7000)["approval_id"]
+        ledger = app.state.engine.nodes.ledger
+        with tenant_scope(tenant):
+            old = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+            ledger.try_claim_hitl_decision(
+                aid, {"action": "claiming:approve", "decided_by": "t", "claimed_at": old}
+            )
+        assert [a["approval_id"] for a in client.get("/api/dashboard/approvals", headers=headers).json()] == [aid]
+        rej = client.post(
+            f"/api/dashboard/approvals/{aid}/decision", headers=headers, json={"action": "reject"}
+        )
+        assert rej.status_code == 200, rej.text
+        assert client.get("/api/dashboard/approvals", headers=headers).json() == []
+
+
+def test_dry_run_block_is_terminal_and_tells_the_customer(tmp_path: Path) -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    app = create_app(_tg_settings(tmp_path), telegram_transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/auth/signup",
+            json={"bakery_name": "مخبز", "owner_name": "owner", "email": "bl@example.com", "password": "correct-horse-1"},
+        )
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        tenant = tenant_for_user(r.json()["user"]["user_id"])
+        card = _tg_order(client, tenant, 5550007, 8000)
+        aid = card["approval_id"]
+        slot = card["oven_slot"]
+        gw = app.state.engine.nodes.gateway
+        real = gw.list_oven_bookings
+        calls = {"n": 0}
+
+        async def flaky() -> list[dict[str, Any]]:
+            calls["n"] += 1
+            if calls["n"] == 1:  # pre-check sees a free oven; the commit-time check does not
+                return []
+            return [
+                {
+                    "order_id": "OTHER",
+                    "slot_start": slot["requested_slot_start"],
+                    "slot_end": slot["requested_slot_end"],
+                    "required_oven_units": 99,
+                }
+            ]
+
+        gw.list_oven_bookings = flaky
+        before = len(sent)
+        dec = client.post(
+            f"/api/dashboard/approvals/{aid}/decision", headers=headers, json={"action": "approve"}
+        )
+        gw.list_oven_bookings = real
+        assert dec.status_code == 200, dec.text
+        assert client.get("/api/dashboard/orders", headers=headers).json() == []
+        assert client.get("/api/dashboard/approvals", headers=headers).json() == []
+        assert "sendMessage" in sent[before:]
