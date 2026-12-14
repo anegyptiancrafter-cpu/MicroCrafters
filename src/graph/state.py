@@ -41,6 +41,9 @@ _ORDER_DRAFT_DEFAULTS: dict[str, Any] = {
     "requested_datetime": None,
     "requested_date_raw": None,
     "requested_time_raw": None,
+    "datetime_issue": None,
+    "suggested_slots": [],
+    "customer_stated_total_jod": None,
     "customer_name": None,
     "customer_phone": None,
     "cake_inscription": None,
@@ -179,6 +182,16 @@ def merge_order_draft(
         base["awaiting_slot"] = None
     if right.get("clear_requested_datetime"):
         base["requested_datetime"] = None
+    if right.get("clear_requested_date_raw"):
+        base["requested_date_raw"] = None
+    if right.get("clear_requested_time_raw"):
+        base["requested_time_raw"] = None
+    if right.get("clear_datetime_issue"):
+        base["datetime_issue"] = None
+    if right.get("clear_suggested_slots"):
+        base["suggested_slots"] = []
+    if right.get("clear_customer_stated_total_jod"):
+        base["customer_stated_total_jod"] = None
 
     # 3. Cake inscription
     if right.get("cake_inscription") is not None and str(right["cake_inscription"]).strip() != "":
@@ -214,6 +227,7 @@ def merge_order_draft(
         "requested_datetime",
         "requested_date_raw",
         "requested_time_raw",
+        "datetime_issue",
         "customer_phone",
         "awaiting_slot",
         "last_bot_reply_hash",
@@ -223,6 +237,14 @@ def merge_order_draft(
         val = right.get(field)
         if val is not None and str(val).strip() != "":
             base[field] = val
+
+    if "suggested_slots" in right and right["suggested_slots"] is not None:
+        base["suggested_slots"] = list(right["suggested_slots"])
+    if (
+        "customer_stated_total_jod" in right
+        and right["customer_stated_total_jod"] is not None
+    ):
+        base["customer_stated_total_jod"] = float(right["customer_stated_total_jod"])
 
     if "quantity_explicit" in right and right["quantity_explicit"] is not None:
         base["quantity_explicit"] = bool(right["quantity_explicit"])
@@ -284,6 +306,11 @@ def merge_order_draft(
         "clear_awaiting_slot",
         "clear_rejected_zone_query",
         "clear_requested_datetime",
+        "clear_requested_date_raw",
+        "clear_requested_time_raw",
+        "clear_datetime_issue",
+        "clear_suggested_slots",
+        "clear_customer_stated_total_jod",
         "clear_confirmation",
         "record_asked_slot",
         "reset_draft",

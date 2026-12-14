@@ -17,7 +17,8 @@ def _build_considered_line(card: OwnerApprovalCard) -> str:
     slot = card.oven_slot
     if slot is None:
         return ""
-    chosen = slot.requested_slot_start[11:16] if len(slot.requested_slot_start) >= 16 else slot.requested_slot_start
+    slot_ref = slot.customer_requested_at or slot.requested_slot_start
+    chosen = slot_ref[11:16] if len(slot_ref) >= 16 else slot_ref
     parts = [f"المختار: {chosen}"]
     if not slot.available and slot.conflict_reason:
         parts.append(f"تعذر: {slot.conflict_reason}")
@@ -67,7 +68,8 @@ def _format_evidence_lines(card: OwnerApprovalCard) -> list[str]:
 
     if card.oven_slot is not None:
         s = card.oven_slot
-        slot_txt = html.escape(s.requested_slot_start[:16].replace("T", " "))
+        slot_ref = s.customer_requested_at or s.requested_slot_start
+        slot_txt = html.escape(slot_ref[:16].replace("T", " "))
         avail_txt = "متاح" if s.available else "تعارض/بحاجة لترتيب"
         lines_out.append(
             f"<b>موعد الفرن:</b> {slot_txt} ({avail_txt}، {s.used_oven_units}+{s.required_oven_units}/{s.max_oven_units} وحدة)"

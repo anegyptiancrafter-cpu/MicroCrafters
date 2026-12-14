@@ -48,6 +48,25 @@ def format_slot_display(slot_value: str | None, *, lang: Literal["ar", "en"]) ->
     return f"{parsed.day} {_AR_MONTHS[parsed.month - 1]} الساعة {parsed.strftime('%H:%M')}"
 
 
+def format_date_display(dt_value: datetime | str | None, *, lang: Literal["ar", "en"]) -> str:
+    """Format a date/datetime nicely as '25 كانون الأول 2026' or '25 December 2026'."""
+    if dt_value is None:
+        return ""
+    if isinstance(dt_value, str):
+        raw = dt_value.strip()
+        if not raw:
+            return ""
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return raw
+    else:
+        parsed = dt_value
+    if lang == "en":
+        return f"{parsed.day} {parsed.strftime('%B')} {parsed.year}"
+    return f"{parsed.day} {_AR_MONTHS[parsed.month - 1]} {parsed.year}"
+
+
 def format_hours_ar(hours: float | int) -> str:
     """Natural Jordanian Arabic duration for whole hours."""
     n = int(round(float(hours)))

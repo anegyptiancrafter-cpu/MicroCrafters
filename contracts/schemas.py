@@ -149,6 +149,8 @@ class System2ExtractionResult(BaseModel):
     customer_name: str | None = None
     customer_phone: str | None = None
     cake_inscription: str | None = None
+    customer_stated_total_jod: float | None = None
+    invalid_quantity_note: str | None = None
     is_repeat_order: bool = False
     repeat_modifications: str | None = None
     is_edit_order: bool = False
@@ -193,6 +195,9 @@ class OrderDraft(BaseModel):
     requested_datetime: str | None = None
     requested_date_raw: str | None = None
     requested_time_raw: str | None = None
+    datetime_issue: str | None = None
+    suggested_slots: list[dict[str, Any]] = Field(default_factory=list)
+    customer_stated_total_jod: float | None = None
     customer_name: str | None = None
     customer_phone: str | None = None
     cake_inscription: str | None = None
@@ -256,7 +261,7 @@ class OrderDraft(BaseModel):
         elif not self.quantity_explicit or any(not it.quantity_explicit for it in self.items):
             missing.append("quantity")
 
-        if not (self.requested_datetime or self.requested_date_raw or self.requested_time_raw):
+        if not (self.requested_datetime or self.requested_date_raw) or self.datetime_issue:
             missing.append("requested_datetime")
 
         if self.fulfillment_method is None:
@@ -362,6 +367,7 @@ class OvenSlotCheckResult(BaseModel):
 
     requested_slot_start: str
     requested_slot_end: str
+    customer_requested_at: str | None = None
     available: bool
     required_oven_units: int = Field(ge=1)
     used_oven_units: int = Field(ge=0)
@@ -369,6 +375,7 @@ class OvenSlotCheckResult(BaseModel):
     lead_time_ok: bool
     min_lead_hours_required: float = Field(ge=0.0)
     conflict_reason: str | None = None
+    validation_error: str | None = None
     suggested_slots: list[dict[str, Any]] = Field(default_factory=list)
 
 

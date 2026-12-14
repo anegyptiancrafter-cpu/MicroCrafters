@@ -286,6 +286,19 @@ class MicroCraftNodes:
                 merged["clear_rejected_zone_query"] = True
             if merged.get("requested_datetime") is None and prior_draft.requested_datetime:
                 merged["clear_requested_datetime"] = True
+            if merged.get("requested_date_raw") is None and prior_draft.requested_date_raw:
+                merged["clear_requested_date_raw"] = True
+            if merged.get("requested_time_raw") is None and prior_draft.requested_time_raw:
+                merged["clear_requested_time_raw"] = True
+            if merged.get("datetime_issue") is None and prior_draft.datetime_issue:
+                merged["clear_datetime_issue"] = True
+            if not merged.get("suggested_slots") and prior_draft.suggested_slots:
+                merged["clear_suggested_slots"] = True
+            if (
+                merged.get("customer_stated_total_jod") is None
+                and prior_draft.customer_stated_total_jod is not None
+            ):
+                merged["clear_customer_stated_total_jod"] = True
             if not merged.get("customer_confirmed") and merged.get("summary_hash") is None:
                 merged["clear_confirmation"] = True
         return merged
