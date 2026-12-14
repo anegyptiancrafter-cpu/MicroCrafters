@@ -69,6 +69,7 @@ class LoginRequest(BaseModel):
 class DecisionRequest(BaseModel):
     action: str = Field(pattern="^(approve|reject)$")
     reason: str | None = Field(default=None, max_length=300)
+    slot_start: str | None = Field(default=None, max_length=40)
 
 
 class AssistantRequest(BaseModel):
@@ -467,6 +468,7 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             action=payload.action,  # type: ignore[arg-type]
             owner_reason=payload.reason,
             decided_by=f"dashboard:{user['email']}",
+            edited_slot_start=payload.slot_start if payload.action == "approve" else None,
         )
         if payload.action == "approve":
             # Fail fast (card stays pending) instead of silently consuming the approval
@@ -479,9 +481,12 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
                 except Exception:  # noqa: BLE001
                     card = None
                 if card is not None and card.card_type in {"new_order", "edit_order", "repeat_order"}:
-                    problem = await eng.nodes.executor.oven_capacity_error(card, eng.nodes.gateway)
-                    if problem:
-                        raise HTTPException(status_code=409, detail="oven_full")
+                    executor = eng.nodes.executor
+                    if await executor.oven_capacity_error(card, eng.nodes.gateway, payload.slot_start):
+                        nxt = await executor.next_free_oven_slot(card, eng.nodes.gateway)
+                        raise HTTPException(
+                            status_code=409, detail=f"oven_full:{nxt}" if nxt else "oven_full"
+                        )
         claimed, result = await resume_hitl_decision(
             _engine(request), approval_id, decision, is_approval_id=True
         )

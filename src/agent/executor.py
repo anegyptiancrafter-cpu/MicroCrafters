@@ -10,7 +10,7 @@ import inspect
 import json
 import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -221,19 +221,10 @@ class OrderExecutor:
         self.broadcaster = broadcaster
         self.on_bom_deducted: Any = None
 
-    async def oven_capacity_error(self, card: OwnerApprovalCard, gateway: Any) -> str | None:
-        """Return a message when the requested oven slot is already full, else None."""
-        if card.oven_slot is None:
-            return None
-        prev = self.ledger.get_effect(card.approval_id, "book_oven_slot")
-        if prev and prev.get("status") == "committed":
-            return None
+    async def _oven_used(
+        self, card: OwnerApprovalCard, gateway: Any, start: datetime, end: datetime
+    ) -> int:
         order_id = card.existing_order_id or card.approval_id
-        try:
-            req_start = datetime.fromisoformat(card.oven_slot.requested_slot_start)
-            req_end = datetime.fromisoformat(card.oven_slot.requested_slot_end)
-        except ValueError:
-            return None
         used = 0
         for b in await gateway.list_oven_bookings():
             if b.get("order_id") == order_id:
@@ -243,12 +234,58 @@ class OrderExecutor:
                 be = datetime.fromisoformat(str(b["slot_end"]))
             except (KeyError, ValueError):
                 continue
-            if bs < req_end and req_start < be:
+            if bs < end and start < be:
                 used += int(b.get("required_oven_units", b.get("required_units", 1)))
+        return used
+
+    async def oven_capacity_error(
+        self,
+        card: OwnerApprovalCard,
+        gateway: Any,
+        slot_start: str | None = None,
+    ) -> str | None:
+        """Return a message when the oven slot is already full, else None.
+
+        With `slot_start` the check is for an owner-chosen time (2h window, like the commit).
+        """
+        if card.oven_slot is None:
+            return None
+        prev = self.ledger.get_effect(card.approval_id, "book_oven_slot")
+        if prev and prev.get("status") == "committed":
+            return None
+        try:
+            if slot_start:
+                req_start = datetime.fromisoformat(slot_start)
+                req_end = req_start + timedelta(hours=2)
+            else:
+                req_start = datetime.fromisoformat(card.oven_slot.requested_slot_start)
+                req_end = datetime.fromisoformat(card.oven_slot.requested_slot_end)
+        except ValueError:
+            return None
+        used = await self._oven_used(card, gateway, req_start, req_end)
         cap = self.settings.max_oven_units_per_slot
         need = card.oven_slot.required_oven_units
         if used + need > cap:
             return f"oven_full:{used}+{need}/{cap}"
+        return None
+
+    async def next_free_oven_slot(self, card: OwnerApprovalCard, gateway: Any) -> str | None:
+        """Nearest later start (hourly steps, up to 3 days) whose 2h window has capacity."""
+        if card.oven_slot is None:
+            return None
+        try:
+            base = datetime.fromisoformat(card.oven_slot.requested_slot_start)
+        except ValueError:
+            return None
+        cap = self.settings.max_oven_units_per_slot
+        need = card.oven_slot.required_oven_units
+        for step in range(1, 73):
+            start = base + timedelta(hours=step)
+            if not 8 <= start.hour <= 20:
+                continue
+            used = await self._oven_used(card, gateway, start, start + timedelta(hours=2))
+            if used + need <= cap:
+                return start.isoformat()
         return None
 
     async def run_dry_run(

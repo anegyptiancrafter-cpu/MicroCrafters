@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import html
 import re
@@ -728,6 +729,11 @@ async def run_execute_approved_writes(
     )
     if not dry_run.passed:
         alert_msg = "صار في مشكلة بسيطة وما قدرنا نكمل الطلب هلأ. فريق المخبز رح يتواصل معك قريباً."
+        if any("Oven capacity" in e for e in dry_run.errors):
+            alert_msg = (
+                "للأسف الموعد المطلوب صار ممتلئ بالفرن، وما قدرنا نثبّت طلبك. "
+                "فريق المخبز رح يتواصل معك لترتيب موعد ثاني."
+            )
         nodes.ledger.append(
             thread_id=card.thread_id,
             run_id=card.run_id,
@@ -735,10 +741,24 @@ async def run_execute_approved_writes(
             actor="dry_run_executor",
             payload=dry_run.model_dump(),
         )
+        if card.channel == "telegram":
+            blocked_chat = resolve_telegram_customer_chat_id(nodes, state, card)
+            if blocked_chat:
+                with contextlib.suppress(Exception):  # the ledger still records the block
+                    dispatches.append(
+                        await nodes.gateway.send_telegram_text(
+                            SendTelegramTextRequest(
+                                chat_id=blocked_chat,
+                                text=html.escape(alert_msg),
+                                thread_id=card.thread_id,
+                            )
+                        )
+                    )
         return {
             "dry_run_report": dry_run.model_dump(),
             "customer_reply": alert_msg,
             "audit_hashes": audit_hashes,
+            "whatsapp_dispatches": dispatches,
             "trace_events": [{"step": "dry_run_blocked", "errors": dry_run.errors}],
         }
 
