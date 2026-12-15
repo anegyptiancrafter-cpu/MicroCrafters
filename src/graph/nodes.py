@@ -875,9 +875,9 @@ class MicroCraftNodes:
         llm_errors: list[dict[str, Any]] = []
         draft_arg = active_draft if active_draft.is_active() else None
         lang = detect_reply_language(text, state.get("chat_history"))
-        is_menu_browse = (
-            matcher.is_menu_browse_request(text) or show_menu_fallback
-        ) and not matched_zones
+        is_menu_browse = explicit_menu_browse or (
+            show_menu_fallback and not matched_zones
+        )
 
         if is_menu_browse and matched_items:
             reply = self.s2_responder.format_menu_catalog_reply(
