@@ -355,6 +355,7 @@ class MicroCraftState(TypedDict, total=False):
     matched_lines: list[dict[str, Any]]
     unmatched_queries: list[str]
     delivery_zone: dict[str, Any] | None
+    resolved_zone_code: str | None
     pricing: dict[str, Any] | None
     inventory_check: dict[str, Any] | None
     oven_slot: dict[str, Any] | None

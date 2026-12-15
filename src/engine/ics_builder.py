@@ -41,17 +41,28 @@ def _fold_ical_line(line: str, limit_octets: int = 75) -> str:
     return "\r\n ".join(chunks)
 
 
-def _to_utc_stamp(raw_iso: str, tz_name: str, fallback: datetime | None = None) -> str:
+def _parse_slot_utc(raw_iso: str | None, tz_name: str) -> datetime | None:
+    """Parse an ISO-8601 slot string into UTC, returning None if missing or unparseable."""
+    text = str(raw_iso or "").strip()
+    if not text:
+        return None
     try:
         tz: ZoneInfo | object = ZoneInfo(tz_name)
     except ZoneInfoNotFoundError:
         tz = UTC
     try:
-        dt = datetime.fromisoformat(str(raw_iso).strip().replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except (TypeError, ValueError):
-        dt = fallback or datetime.now(UTC)
+        return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=tz)  # type: ignore[arg-type]
+    return dt.astimezone(UTC)
+
+
+def _to_utc_stamp(raw_iso: str, tz_name: str, fallback: datetime | None = None) -> str:
+    dt = _parse_slot_utc(raw_iso, tz_name) or fallback
+    if dt is None:
+        raise ValueError(f"Unparseable calendar timestamp: {raw_iso!r}")
     return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
@@ -70,17 +81,16 @@ def build_order_ics(
     dtstamp: datetime | None = None,
 ) -> bytes:
     """Build an RFC 5545 .ics invite containing NO customer PII or phone numbers."""
+    start_dt = _parse_slot_utc(slot_start, timezone_name)
+    if start_dt is None:
+        raise ValueError("Missing or unparseable slot_start for .ics invite")
     now_utc = (dtstamp or datetime.now(UTC)).astimezone(UTC)
     stamp = now_utc.strftime("%Y%m%dT%H%M%SZ")
-    start_str = _to_utc_stamp(slot_start, timezone_name, fallback=now_utc)
-    if slot_end:
-        end_str = _to_utc_stamp(slot_end, timezone_name, fallback=now_utc + timedelta(hours=2))
-    else:
-        try:
-            start_dt = datetime.strptime(start_str, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-        except ValueError:
-            start_dt = now_utc
-        end_str = (start_dt + timedelta(hours=2)).strftime("%Y%m%dT%H%M%SZ")
+    start_str = start_dt.strftime("%Y%m%dT%H%M%SZ")
+    parsed_end = _parse_slot_utc(slot_end, timezone_name) if slot_end else None
+    if parsed_end is None or parsed_end <= start_dt:
+        parsed_end = start_dt + timedelta(hours=2)
+    end_str = parsed_end.strftime("%Y%m%dT%H%M%SZ")
 
     mode_lower = (delivery_mode or "pickup").lower()
     if mode_lower == "delivery":

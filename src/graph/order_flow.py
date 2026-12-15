@@ -711,11 +711,17 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                 }
 
         # 3. Deterministic item & zone matching
-        turn_zone = (
-            matcher.match_zone(extraction.delivery_zone_raw)
-            if extraction.delivery_zone_raw
-            else None
-        )
+        pin_zone_code = str(state.get("resolved_zone_code") or "").strip()
+        pin_zone = matcher.match_zone(pin_zone_code) if pin_zone_code else None
+        if pin_zone is not None and pin_zone.available and pin_zone.zone_id != "PICKUP":
+            turn_zone = pin_zone
+        else:
+            pin_zone = None
+            turn_zone = (
+                matcher.match_zone(extraction.delivery_zone_raw)
+                if extraction.delivery_zone_raw
+                else None
+            )
         turn_matched, raw_unmatched = matcher.match_items(extraction.items)
         ambig_query = extraction.ambiguous_item_query
         ambig_candidates: list[MenuCatalogItem] = []
@@ -819,7 +825,14 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
         # 4. Build incremental OrderDraft update
         draft_update: dict[str, Any] = {}
         unavailable_zone_obj: DeliveryZone | None = None
-        if extraction.delivery_mode == "pickup":
+        if pin_zone is not None:
+            draft_update["fulfillment_method"] = "delivery"
+            draft_update["delivery_zone"] = pin_zone.name_ar
+            draft_update["zone_id"] = pin_zone.zone_id
+            draft_update["delivery_zone_id"] = pin_zone.zone_id
+            draft_update["delivery_fee_jod"] = pin_zone.fee_jod
+            draft_update["clear_rejected_zone_query"] = True
+        elif extraction.delivery_mode == "pickup":
             draft_update["fulfillment_method"] = "pickup"
             draft_update["delivery_fee_jod"] = 0.0
             draft_update["clear_rejected_zone_query"] = True
