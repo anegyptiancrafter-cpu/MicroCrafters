@@ -864,6 +864,8 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _backend() -> TelegramBackend:
+    from src.tenancy import current_tenant
+
     s = get_active_settings()
     transport = get_telegram_transport()
     if transport is not None:
@@ -871,6 +873,7 @@ def _backend() -> TelegramBackend:
         return TelegramBackend(s, transport=transport)
     token_hash = hashlib.sha256((s.telegram_bot_token or "").encode("utf-8")).hexdigest()[:16]
     key = (
+        current_tenant(),
         str(s.sqlite_db_path),
         s.database_url,
         token_hash,

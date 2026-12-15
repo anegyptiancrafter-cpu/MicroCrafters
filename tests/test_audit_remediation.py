@@ -876,3 +876,314 @@ def test_dashboard_approvals_omit_removed_allergy_fields(tmp_path: Path) -> None
         assert "contains_allergens" not in items[0]
         assert "allergy_warning" not in items[0]
 
+
+# ------------------------------------------------------------------ Verification-gap regressions
+
+
+async def test_dry_run_blocked_finalizes_card_and_notifies_owner(tmp_path: Path) -> None:
+    from src.agent.executor import DryRunReport
+    from src.mcp_servers.telegram_server import set_telegram_transport
+
+    tg_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        method = req.url.path.rsplit("/", 1)[-1]
+        body = json.loads(req.content.decode("utf-8")) if req.content else {}
+        tg_calls.append((method, body))
+        if method == "sendMessage":
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 910}})
+        if method == "editMessageText":
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 321}})
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    settings = _settings(tmp_path)
+    engine = MicroCraftWorkflowEngine(settings)
+    await engine.startup()
+    set_telegram_transport(httpx.MockTransport(handler))
+    try:
+        card = _sample_card("ORD-DRYRUN-BLK")
+        engine.nodes.ledger.register_hitl_dispatch(
+            run_id=card.run_id,
+            approval_id=card.approval_id,
+            thread_id=card.thread_id,
+            card_payload=card.model_dump(),
+            channel="telegram",
+        )
+        engine.nodes.ledger.record_card_delivery(card.run_id, "900001", "321")
+        engine.nodes.ledger.try_claim_hitl_decision(card.run_id, {"action": "claiming:approve"})
+
+        async def fail_dry_run(**_: Any) -> DryRunReport:
+            return DryRunReport(
+                approval_id=card.approval_id,
+                passed=False,
+                errors=["Oven capacity exceeded for requested slot"],
+            )
+
+        engine.nodes.executor.run_dry_run = fail_dry_run  # type: ignore[method-assign]
+        out = await run_execute_approved_writes(
+            engine.nodes,
+            {
+                "approval_card": card.model_dump(),
+                "owner_decision": OwnerDecision(action="approve").model_dump(),
+                "whatsapp_dispatches": [],
+                "audit_hashes": [],
+            },
+        )
+        assert out["dry_run_report"]["passed"] is False
+        rec = engine.nodes.ledger.get_dispatch_record(card.run_id)
+        assert rec is not None and rec["decision_status"] == "blocked:dry_run"
+
+        # Owner received Telegram alert
+        owner_msgs = [
+            b for m, b in tg_calls if m == "sendMessage" and str(b.get("chat_id")) == "900001"
+        ]
+        assert owner_msgs and "ORD-DRYRUN-BLK" in owner_msgs[0]["text"]
+
+        # Card finalized with inline_keyboard cleared
+        edits = [b for m, b in tg_calls if m == "editMessageText"]
+        assert len(edits) == 1
+        assert str(edits[0]["message_id"]) == "321"
+        assert edits[0]["reply_markup"] == {"inline_keyboard": []}
+    finally:
+        set_telegram_transport(None)
+        await engine.shutdown()
+
+
+def test_cron_tick_sweeps_reminders_across_tenants(tmp_path: Path) -> None:
+    sent_messages: list[dict[str, Any]] = []
+    seq = 700
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal seq
+        method = req.url.path.rsplit("/", 1)[-1]
+        if method == "getMe":
+            return httpx.Response(200, json={"ok": True, "result": {"username": "wasla_bot"}})
+        if method == "sendMessage":
+            seq += 1
+            sent_messages.append(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": seq}})
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    app = create_app(_settings(tmp_path), telegram_transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        # Unauthorized cron call must fail with 401
+        assert client.get("/api/cron/tick").status_code == 401
+        assert (
+            client.get("/api/cron/tick", headers={"Authorization": "Bearer wrong"}).status_code
+            == 401
+        )
+
+        # Sign up a tenant and link its own Telegram owner chat
+        r_auth = client.post(
+            "/api/auth/signup",
+            json={
+                "bakery_name": "مخبز الكرون",
+                "owner_name": "Cron Owner",
+                "email": "cron@example.com",
+                "password": "password-123",
+            },
+        )
+        headers = {"Authorization": f"Bearer {r_auth.json()['token']}"}
+        tenant = tenant_for_user(r_auth.json()["user"]["user_id"])
+        link_code = client.post("/api/dashboard/telegram-owner-link", headers=headers).json()[
+            "code"
+        ]
+        client.post(
+            "/webhook/telegram",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-test"},
+            json={
+                "update_id": 9100,
+                "message": {
+                    "message_id": 1,
+                    "chat": {"id": 444001, "type": "private"},
+                    "from": {"id": 444001},
+                    "text": f"/start {link_code}",
+                },
+            },
+        )
+        sent_messages.clear()
+
+        # Insert an overdue pending approval card inside that tenant
+        engine = client.app.state.engine
+        ensure_tenant(engine, tenant)
+        with tenant_scope(tenant):
+            card = _sample_card("ORD-CRON-REM")
+            engine.nodes.ledger.register_hitl_dispatch(
+                run_id=card.run_id,
+                approval_id=card.approval_id,
+                thread_id=card.thread_id,
+                card_payload=card.model_dump(),
+                channel="telegram",
+            )
+            with engine.nodes.ledger._connect() as conn:
+                conn.execute(
+                    "UPDATE hitl_dispatch_guard SET dispatched_at = ? WHERE approval_id = ?",
+                    ((datetime.now(UTC) - timedelta(hours=1)).isoformat(), card.approval_id),
+                )
+                conn.commit()
+
+        res = client.get(
+            "/api/cron/tick", headers={"Authorization": "Bearer cron-secret-xyz"}
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["approval_reminders"]["reminded"] == 1
+        assert current_tenant() is None
+        assert any(
+            str(m.get("chat_id")) == "444001" and "ORD-CRON-REM" in str(m.get("text"))
+            for m in sent_messages
+        )
+        with tenant_scope(tenant):
+            rec = engine.nodes.ledger.get_dispatch_by_approval_id("ORD-CRON-REM")
+            assert rec is not None and rec["reminder_sent_at"] is not None
+
+
+async def test_resume_locks_are_isolated_per_tenant(tmp_path: Path) -> None:
+    import src.channels.base as channels_base
+
+    settings = _settings(tmp_path)
+    engine = MicroCraftWorkflowEngine(settings)
+    await engine.startup()
+    try:
+        ensure_tenant(engine, "t_alpha01")
+        ensure_tenant(engine, "t_beta002")
+        seen_lock_keys: list[str] = []
+        entered_both = asyncio.Event()
+        active_count = {"n": 0}
+
+        async def fake_locked(
+            eng: Any, identifier: str, decision: Any, *, is_approval_id: bool
+        ) -> tuple[bool, dict[str, Any]]:
+            seen_lock_keys.extend(sorted(channels_base._RESUME_LOCKS.keys()))
+            active_count["n"] += 1
+            if active_count["n"] == 2:
+                entered_both.set()
+            # If locks collided on the same key, the second task could never enter here
+            await asyncio.wait_for(entered_both.wait(), timeout=2.0)
+            return True, {"tenant": current_tenant()}
+
+        orig = channels_base._resume_hitl_decision_locked
+        channels_base._resume_hitl_decision_locked = fake_locked  # type: ignore[assignment]
+        try:
+            async def run_for(tenant: str) -> tuple[bool, dict[str, Any]]:
+                with tenant_scope(tenant):
+                    return await resume_hitl_decision(
+                        engine, "SAME-ID", OwnerDecision(action="approve"), is_approval_id=True
+                    )
+
+            r_a, r_b = await asyncio.gather(run_for("t_alpha01"), run_for("t_beta002"))
+            assert r_a == (True, {"tenant": "t_alpha01"})
+            assert r_b == (True, {"tenant": "t_beta002"})
+            assert "t_alpha01:SAME-ID" in seen_lock_keys
+            assert "t_beta002:SAME-ID" in seen_lock_keys
+            assert "t_alpha01:SAME-ID" not in channels_base._RESUME_LOCKS
+            assert "t_beta002:SAME-ID" not in channels_base._RESUME_LOCKS
+        finally:
+            channels_base._resume_hitl_decision_locked = orig  # type: ignore[assignment]
+    finally:
+        await engine.shutdown()
+
+
+async def test_poller_loop_exits_when_lease_renewal_lost(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    engine = MicroCraftWorkflowEngine(settings)
+    await engine.startup()
+    try:
+        adapter = TelegramAdapter(engine, settings)
+        poller = TelegramPoller(adapter, settings)
+        lease_calls = {"n": 0}
+        poll_calls = {"n": 0}
+
+        def fake_lease(name: str, instance_id: str, pid: int) -> bool:
+            lease_calls["n"] += 1
+            return lease_calls["n"] == 1
+
+        async def fake_poll_once() -> int:
+            poll_calls["n"] += 1
+            return 0
+
+        engine.nodes.ledger.acquire_poller_lease = fake_lease  # type: ignore[method-assign]
+        poller.poll_once = fake_poll_once  # type: ignore[method-assign]
+        await asyncio.wait_for(poller._poll_loop(), timeout=5.0)
+        assert lease_calls["n"] == 2
+        assert poll_calls["n"] == 1
+    finally:
+        await engine.shutdown()
+
+
+def test_dashboard_invoice_download_requires_jwt_and_tenant_match(tmp_path: Path) -> None:
+    from contracts.mcp_contracts import GenerateInvoiceRequest
+    from src.mcp_servers.invoice_server import InvoiceBackend
+
+    mock = httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "result": []})
+    )
+    settings = _settings(tmp_path)
+    app = create_app(settings, telegram_transport=mock)
+    with TestClient(app) as client:
+        r1 = client.post(
+            "/api/auth/signup",
+            json={
+                "bakery_name": "مخبز أ",
+                "owner_name": "Owner A",
+                "email": "inva@example.com",
+                "password": "password-123",
+            },
+        )
+        r2 = client.post(
+            "/api/auth/signup",
+            json={
+                "bakery_name": "مخبز ب",
+                "owner_name": "Owner B",
+                "email": "invb@example.com",
+                "password": "password-123",
+            },
+        )
+        h1 = {"Authorization": f"Bearer {r1.json()['token']}"}
+        h2 = {"Authorization": f"Bearer {r2.json()['token']}"}
+        t1 = tenant_for_user(r1.json()["user"]["user_id"])
+        engine = client.app.state.engine
+        ensure_tenant(engine, t1)
+        with tenant_scope(t1):
+            card = _sample_card("ORD-INV-JWT")
+            inv = InvoiceBackend(settings).generate_arabic_pdf(
+                GenerateInvoiceRequest(
+                    order_id=card.approval_id,
+                    bakery_name_ar="مخبز أ",
+                    bakery_name_en="Bakery A",
+                    customer_name=card.customer_name,
+                    customer_phone=card.customer_phone,
+                    delivery_mode="delivery",
+                    delivery_zone=card.delivery_zone,
+                    scheduled_slot_start="2026-12-20T16:00:00+03:00",
+                    lines=card.lines,
+                    pricing=card.pricing,  # type: ignore[arg-type]
+                )
+            )
+            SheetsBackend(settings).upsert_order(
+                UpsertOrderRequest(
+                    order_id=card.approval_id,
+                    thread_id=card.thread_id,
+                    customer_phone=card.customer_phone,
+                    customer_name=card.customer_name,
+                    status="confirmed",
+                    delivery_mode="delivery",
+                    lines=card.lines,
+                    pricing=card.pricing,  # type: ignore[arg-type]
+                    invoice_path=inv.pdf_path,
+                )
+            )
+
+        orders = client.get("/api/dashboard/orders", headers=h1).json()
+        assert orders[0]["invoice_url"] == "/api/dashboard/orders/ORD-INV-JWT/invoice"
+
+        url = orders[0]["invoice_url"]
+        assert client.get(url).status_code == 401
+        assert (
+            client.get(url, headers={"X-Console-Token": "console-secret-xyz"}).status_code == 401
+        )
+        assert client.get(url, headers=h2).status_code == 404
+        ok = client.get(url, headers=h1)
+        assert ok.status_code == 200
+        assert ok.headers["content-type"].startswith("application/pdf")
+        assert ok.content.startswith(b"%PDF")
