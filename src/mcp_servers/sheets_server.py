@@ -177,9 +177,9 @@ class SheetsBackend:
                         "subtotal_jod": 25.0,
                         "delivery_fee_jod": 2.0,
                         "total_jod": 27.0,
-                        "deposit_required_jod": 8.0,
-                        "deposit_reason": "30% deposit required for orders >= 25 JOD (rounded to nearest 0.5 JOD)",
-                        "remaining_on_delivery_jod": 19.0,
+                        "deposit_required_jod": 0.0,
+                        "deposit_reason": "No advance deposit required",
+                        "remaining_on_delivery_jod": 27.0,
                         "discount_applied_jod": 0.0,
                     }
                     conn.execute(
@@ -231,9 +231,9 @@ class SheetsBackend:
                         "subtotal_jod": 32.0,
                         "delivery_fee_jod": 3.5,
                         "total_jod": 35.5,
-                        "deposit_required_jod": 10.5,
-                        "deposit_reason": "30% deposit required for custom cake & order >= 25 JOD",
-                        "remaining_on_delivery_jod": 25.0,
+                        "deposit_required_jod": 0.0,
+                        "deposit_reason": "No advance deposit required",
+                        "remaining_on_delivery_jod": 35.5,
                         "discount_applied_jod": 0.0,
                     }
                     conn.execute(

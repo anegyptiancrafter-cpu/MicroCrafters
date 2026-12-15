@@ -557,7 +557,12 @@ class _OpenAICompatClient:
                         "detail": redact_secrets(str(exc))[:220],
                     }
                 )
-                logger.warning("%s model %s failed (%s); failing over.", self.provider_name, model_id, exc)
+                logger.warning(
+                    "%s model %s failed (%s); failing over.",
+                    self.provider_name,
+                    model_id,
+                    redact_secrets(str(exc)),
+                )
 
         return None
 

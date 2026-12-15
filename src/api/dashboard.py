@@ -19,11 +19,13 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -54,10 +56,58 @@ TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 
-# Best-effort in-memory throttle (per warm instance): failed logins per email.
-_FAILED: dict[str, list[float]] = defaultdict(list)
+# Best-effort in-memory throttle (per warm instance): bounded failed logins per (client_ip, email).
+_FAILED: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
 _MAX_FAILS = 8
 _FAIL_WINDOW = 300.0
+_MAX_FAILED_KEYS = 2048
+_MAX_AUDIO_BYTES = 8 * 1024 * 1024
+_FOREIGN_TENANT_DASH_RE = re.compile(r"^dash-t_[a-z0-9]{6,40}(?::|$)")
+_SAFE_DASH_TID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _prune_failed(now: float) -> None:
+    stale = [k for k, ts in _FAILED.items() if not ts or now - ts[-1] >= _FAIL_WINDOW]
+    for k in stale:
+        _FAILED.pop(k, None)
+    while len(_FAILED) > _MAX_FAILED_KEYS:
+        _FAILED.popitem(last=False)
+
+
+def _scope_dashboard_thread_id(tenant: str, raw_id: str | None) -> str:
+    """Scope dashboard thread IDs to the authenticated tenant and block foreign/channel prefixes."""
+    prefix = f"dash-{tenant}:"
+    cleaned = (raw_id or "").strip()
+    if not cleaned:
+        return f"{prefix}{uuid.uuid4().hex[:10]}"
+    if cleaned.startswith(prefix):
+        suffix = cleaned[len(prefix) :]
+        if not suffix or not _SAFE_DASH_TID_RE.match(suffix):
+            raise HTTPException(status_code=400, detail="invalid_thread_id")
+        return cleaned
+    if (
+        cleaned.startswith(("wa-", "tg-", "telegram:", "console:"))
+        or _FOREIGN_TENANT_DASH_RE.match(cleaned)
+    ):
+        raise HTTPException(status_code=403, detail="thread_forbidden")
+    if not _SAFE_DASH_TID_RE.match(cleaned):
+        raise HTTPException(status_code=400, detail="invalid_thread_id")
+    return f"{prefix}{cleaned}"
+
+
+async def _read_upload_limited(upload: UploadFile, max_bytes: int = _MAX_AUDIO_BYTES) -> bytes:
+    """Read an UploadFile in chunks, failing fast with HTTP 413 once ``max_bytes`` is exceeded."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="audio_too_large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class SignupRequest(BaseModel):
@@ -229,19 +279,28 @@ class AuthService:
         assert user is not None
         return {"token": self.issue_token(user), "user": user}
 
-    def login(self, req: LoginRequest) -> dict[str, Any]:
+    def login(self, req: LoginRequest, client_ip: str = "unknown") -> dict[str, Any]:
         email = req.email.strip().lower()
+        key = (client_ip or "unknown", email)
         now = time.time()
-        recent = [t for t in _FAILED[email] if now - t < _FAIL_WINDOW]
-        _FAILED[email] = recent
+        _prune_failed(now)
+        recent = [t for t in _FAILED.get(key, ()) if now - t < _FAIL_WINDOW]
+        if recent:
+            _FAILED[key] = recent
+            _FAILED.move_to_end(key)
+        else:
+            _FAILED.pop(key, None)
         if len(recent) >= _MAX_FAILS:
             raise HTTPException(status_code=429, detail="rate_limited")
         with contextlib.closing(self._connect()) as conn:
             row = conn.execute("SELECT * FROM dashboard_users WHERE email = ?", (email,)).fetchone()
         if row is None or not self.verify_password(req.password, row["password_hash"]):
-            _FAILED[email].append(now)
+            bucket = _FAILED.setdefault(key, [])
+            bucket.append(now)
+            _FAILED.move_to_end(key)
+            _prune_failed(now)
             raise HTTPException(status_code=401, detail="invalid_credentials")
-        _FAILED.pop(email, None)
+        _FAILED.pop(key, None)
         user = self._public(row)
         return {"token": self.issue_token(user), "user": user}
 
@@ -402,7 +461,9 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
 
     @router.post("/api/auth/login")
     async def login(payload: LoginRequest, request: Request) -> dict[str, Any]:
-        return await asyncio.to_thread(_auth(request).login, payload)
+        xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        client_ip = xff or (request.client.host if request.client else "unknown")
+        return await asyncio.to_thread(_auth(request).login, payload, client_ip)
 
     @router.get("/api/auth/me")
     async def me(user: User) -> dict[str, Any]:
@@ -574,10 +635,10 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
     @router.post("/api/dashboard/orders/{order_id}/complete")
     async def complete_order(order_id: str, request: Request, _u: User) -> dict[str, Any]:
         """Owner marks a confirmed order as finished (delivered / picked up)."""
-        backend = _engine(request).nodes.gateway._sheets_backend
+        gateway = _engine(request).nodes.gateway
         try:
             row = await asyncio.to_thread(
-                backend.set_order_status, order_id, "completed", only_from="confirmed"
+                gateway.set_order_status, order_id, "completed", only_from="confirmed"
             )
         except ValueError as exc:
             raise HTTPException(
@@ -590,11 +651,18 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
     @router.post("/api/dashboard/orders/{order_id}/resend-invoice")
     async def resend_invoice(order_id: str, request: Request, _u: User) -> dict[str, Any]:
         """Re-send the PDF invoice of a confirmed order to its Telegram customer."""
-        from pathlib import Path
-
         from contracts.mcp_contracts import SendTelegramDocumentRequest
         from src.channels.privacy import PseudonymService
         from src.mcp_servers.invoice_server import load_invoice_pdf
+
+        if (
+            not order_id
+            or Path(order_id).name != order_id
+            or "/" in order_id
+            or "\\" in order_id
+            or ".." in order_id
+        ):
+            raise HTTPException(status_code=400, detail="invalid_order_id")
 
         eng = _engine(request)
         settings = request.app.state.settings
@@ -612,19 +680,26 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         )
         if not chat_id:
             raise HTTPException(status_code=409, detail="customer_chat_unknown")
-        out_dir = settings.invoice_dir_path
-        out_dir.mkdir(parents=True, exist_ok=True)
-        path = Path(out_dir) / f"{order_id}.pdf"
-        path.write_bytes(pdf)
-        res = await eng.nodes.gateway.send_telegram_document(
-            SendTelegramDocumentRequest(
-                chat_id=chat_id,
-                document_path=str(path),
-                caption=f"فاتورة طلب رقم {order_id}",
-                filename=f"{order_id}.pdf",
-                thread_id=str(order.get("thread_id") or ""),
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix=f"inv-{tenant_for_user(_u['user_id'])}-", suffix=".pdf", delete=False
+            ) as tmp:
+                tmp.write(pdf)
+                tmp_path = Path(tmp.name)
+            res = await eng.nodes.gateway.send_telegram_document(
+                SendTelegramDocumentRequest(
+                    chat_id=chat_id,
+                    document_path=str(tmp_path),
+                    caption=f"فاتورة طلب رقم {order_id}",
+                    filename=f"{order_id}.pdf",
+                    thread_id=str(order.get("thread_id") or ""),
+                )
             )
-        )
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink()
         if str(res.get("status")) != "sent":
             raise HTTPException(status_code=502, detail="telegram_unreachable")
         return {"status": "sent", "order_id": order_id}
@@ -773,7 +848,8 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
     @router.post("/api/dashboard/chat")
     async def chat(payload: ChatRequest, request: Request, user: User) -> dict[str, Any]:
         started = time.perf_counter()
-        thread_id = payload.thread_id or f"dash-{uuid.uuid4().hex[:10]}"
+        tenant = tenant_for_user(user["user_id"])
+        thread_id = _scope_dashboard_thread_id(tenant, payload.thread_id)
         ref = f"dash-{user['user_id']}"
         inbound = InboundMessage(
             channel="console",
@@ -798,11 +874,10 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         thread_id: Annotated[str | None, Form()] = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
-        tid = thread_id or f"dash-{uuid.uuid4().hex[:10]}"
+        tenant = tenant_for_user(user["user_id"])
+        tid = _scope_dashboard_thread_id(tenant, thread_id)
         ref = f"dash-{user['user_id']}"
-        raw = await audio_file.read()
-        if len(raw) > 8 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="audio_too_large")
+        raw = await _read_upload_limited(audio_file, _MAX_AUDIO_BYTES)
         inbound = InboundMessage(
             channel="console",
             user_ref=ref,
@@ -923,6 +998,15 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             if res is not None and res.text:
                 return res.text.strip()
             errors.append(tag)
+        if responder.settings.gemini_api_key:
+            gemini_text = await asyncio.to_thread(
+                responder.generate_native_gemini,
+                prompt=prompt,
+                system_prompt=ASSISTANT_SYSTEM,
+            )
+            if gemini_text:
+                return gemini_text
+            errors.append("gemini_native")
         raise HTTPException(status_code=502, detail="llm_unavailable:" + ",".join(errors or ["none_configured"]))
 
     @router.post("/api/dashboard/assistant")
@@ -939,9 +1023,7 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         history: Annotated[str | None, Form()] = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
-        raw = await audio_file.read()
-        if len(raw) > 8 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="audio_too_large")
+        raw = await _read_upload_limited(audio_file, _MAX_AUDIO_BYTES)
         stt = _engine(request).nodes.stt
         try:
             res = await asyncio.to_thread(
@@ -972,8 +1054,9 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         }
 
     @router.post("/api/dashboard/threads/{thread_id}/reset")
-    async def reset_thread(thread_id: str, request: Request, _u: User) -> dict[str, str]:
-        await _engine(request).clear_thread_draft(thread_id)
+    async def reset_thread(thread_id: str, request: Request, user: User) -> dict[str, str]:
+        scoped = _scope_dashboard_thread_id(tenant_for_user(user["user_id"]), thread_id)
+        await _engine(request).clear_thread_draft(scoped)
         return {"status": "ok"}
 
     return router

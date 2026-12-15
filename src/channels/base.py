@@ -425,12 +425,18 @@ async def handle_inbound(
     engine: MicroCraftWorkflowEngine,
     *,
     registry: Any = None,
+    resolved_zone_code: str | None = None,
 ) -> dict[str, Any]:
     """Unified inbound message entrypoint across Telegram, WhatsApp, Console, and CLI."""
     return await trace_inbound(
         channel=message.channel,
         message_kind=message.kind,
-        operation=lambda: _handle_inbound(message, engine, registry=registry),
+        operation=lambda: _handle_inbound(
+            message,
+            engine,
+            registry=registry,
+            resolved_zone_code=resolved_zone_code,
+        ),
     )
 
 
@@ -439,12 +445,21 @@ async def _handle_inbound(
     engine: MicroCraftWorkflowEngine,
     *,
     registry: Any = None,
+    resolved_zone_code: str | None = None,
 ) -> dict[str, Any]:
     settings = engine.settings
     ledger = engine.nodes.ledger
     privacy = PseudonymService(ledger, settings)
     thread_id = message.thread_id or f"{message.channel}:{message.user_ref}"
     run_id = f"run-{uuid.uuid4().hex[:12]}"
+    if resolved_zone_code:
+        ledger.append(
+            thread_id=thread_id,
+            run_id=run_id,
+            event_type="location_zone_resolved",
+            actor=f"{message.channel}:{message.user_ref}",
+            payload={"zone_code": resolved_zone_code},
+        )
 
     max_chars = settings.telegram_max_text_chars
     clean_text = (message.text or "").strip()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 import sqlite3
 import threading
@@ -19,6 +21,7 @@ from contracts.mcp_contracts import (
     CalendarSlotCheckResponse,
 )
 from src.config import Settings, get_active_settings
+from src.observability.tracing import redact_secrets
 from src.sqlite_utils import connect_sqlite, ensure_wal_mode
 
 logger = logging.getLogger(__name__)
@@ -63,20 +66,31 @@ class CalendarBackend:
             )
 
     def _get_gcal_service(self) -> Any | None:
-        sa_path = self.settings.google_service_account_json
-        if not sa_path or not Path(sa_path).exists():
+        raw_creds = (self.settings.google_calendar_credentials_json or "").strip()
+        sa_path = (self.settings.google_service_account_json or "").strip()
+        if not raw_creds and (not sa_path or not Path(sa_path).exists()):
             return None
         try:
             from google.oauth2.service_account import Credentials
             from googleapiclient.discovery import build
 
-            creds = Credentials.from_service_account_file(
-                sa_path,
-                scopes=["https://www.googleapis.com/auth/calendar"],
-            )
+            if raw_creds:
+                info = json.loads(raw_creds)
+                creds = Credentials.from_service_account_info(
+                    info,
+                    scopes=["https://www.googleapis.com/auth/calendar"],
+                )
+            else:
+                creds = Credentials.from_service_account_file(
+                    sa_path,
+                    scopes=["https://www.googleapis.com/auth/calendar"],
+                )
             return build("calendar", "v3", credentials=creds, cache_discovery=False)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Google Calendar API unavailable (%s); using SQLite mirror.", exc)
+            logger.warning(
+                "Google Calendar API unavailable (%s); using local mirror.",
+                redact_secrets(str(exc)),
+            )
             return None
 
     def list_bookings(self) -> list[dict[str, Any]]:
@@ -123,12 +137,16 @@ class CalendarBackend:
 
         service = self._get_gcal_service()
         if service is not None:
+            from src.tenancy import current_tenant
+
+            ical_uid = f"{req.order_id}@wasla.local"
             try:
                 created = (
                     service.events()
                     .insert(
                         calendarId=self.settings.google_calendar_id,
                         body={
+                            "iCalUID": ical_uid,
                             "summary": req.summary,
                             "description": req.description,
                             "start": {
@@ -139,6 +157,12 @@ class CalendarBackend:
                                 "dateTime": req.slot_end,
                                 "timeZone": self.settings.timezone,
                             },
+                            "extendedProperties": {
+                                "private": {
+                                    "order_id": req.order_id,
+                                    "tenant": current_tenant() or "default",
+                                }
+                            },
                         },
                     )
                     .execute()
@@ -147,7 +171,15 @@ class CalendarBackend:
                 calendar_link = str(created.get("htmlLink", calendar_link))
                 backend = "google_calendar+sqlite"
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Google Calendar insert failed (%s); persisting SQLite mirror.", exc)
+                err_text = str(exc)
+                if "409" in err_text or "duplicate" in err_text.lower() or "already exists" in err_text.lower():
+                    logger.info("Google Calendar event for %s already exists (idempotent).", req.order_id)
+                    backend = "google_calendar+sqlite"
+                else:
+                    logger.warning(
+                        "Google Calendar insert failed (%s); persisting local mirror.",
+                        redact_secrets(err_text),
+                    )
         elif not self.settings.local_fallback:
             raise RuntimeError("Google Calendar credentials missing and LOCAL_FALLBACK=false")
 
@@ -203,12 +235,18 @@ def _backend() -> CalendarBackend:
     from src.tenancy import current_tenant
 
     s = get_active_settings()
+    creds_hash = (
+        hashlib.sha256(s.google_calendar_credentials_json.encode("utf-8")).hexdigest()[:16]
+        if s.google_calendar_credentials_json
+        else ""
+    )
     key = (
         current_tenant(),
         str(s.sqlite_db_path),
         s.database_url,
         s.google_calendar_id,
         s.google_service_account_json,
+        creds_hash,
         s.max_oven_units_per_slot,
         s.local_fallback,
     )

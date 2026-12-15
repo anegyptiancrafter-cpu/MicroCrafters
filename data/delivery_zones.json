@@ -6,7 +6,9 @@
     "fee_jod": 0.0,
     "available": true,
     "estimated_minutes": 0,
-    "aliases": ["استلام", "بنفسي", "من المحل", "من المطبخ", "استلام شخصي", "pickup"]
+    "aliases": ["استلام", "بنفسي", "من المحل", "من المطبخ", "استلام شخصي", "pickup"],
+    "center": [32.0017, 35.9412],
+    "radius_km": 1.5
   },
   {
     "zone_id": "TABARBOUR",
@@ -15,7 +17,9 @@
     "fee_jod": 2.0,
     "available": true,
     "estimated_minutes": 25,
-    "aliases": ["طبربور", "طارق", "ضاحية الاقصى", "tabarbour"]
+    "aliases": ["طبربور", "طارق", "ضاحية الاقصى", "tabarbour"],
+    "center": [32.0017, 35.9412],
+    "radius_km": 3.5
   },
   {
     "zone_id": "JUBEIHA",
@@ -24,7 +28,9 @@
     "fee_jod": 2.5,
     "available": true,
     "estimated_minutes": 30,
-    "aliases": ["الجبيهة", "الجبيهه", "الجامعة الاردنية", "jubeiha"]
+    "aliases": ["الجبيهة", "الجبيهه", "الجامعة الاردنية", "jubeiha"],
+    "center": [32.0235, 35.8700],
+    "radius_km": 3.5
   },
   {
     "zone_id": "SHMEISANI",
@@ -33,7 +39,9 @@
     "fee_jod": 2.5,
     "available": true,
     "estimated_minutes": 30,
-    "aliases": ["الشميساني", "شميساني", "shmeisani"]
+    "aliases": ["الشميساني", "شميساني", "shmeisani"],
+    "center": [31.9690, 35.9006],
+    "radius_km": 2.5
   },
   {
     "zone_id": "ABDOUN",
@@ -42,7 +50,9 @@
     "fee_jod": 3.5,
     "available": true,
     "estimated_minutes": 40,
-    "aliases": ["عبدون", "دير غبار", "abdoun"]
+    "aliases": ["عبدون", "دير غبار", "abdoun"],
+    "center": [31.9467, 35.8842],
+    "radius_km": 2.8
   },
   {
     "zone_id": "KHALDA",
@@ -51,7 +61,9 @@
     "fee_jod": 3.5,
     "available": true,
     "estimated_minutes": 40,
-    "aliases": ["خلدا", "دابوق", "khalda", "dabouq"]
+    "aliases": ["خلدا", "دابوق", "khalda", "dabouq"],
+    "center": [31.9990, 35.8390],
+    "radius_km": 3.5
   },
   {
     "zone_id": "SWEIFIEH",
@@ -60,7 +72,9 @@
     "fee_jod": 3.0,
     "available": true,
     "estimated_minutes": 35,
-    "aliases": ["الصويفية", "صويفية", "الرابية", "sweifieh"]
+    "aliases": ["الصويفية", "صويفية", "الرابية", "sweifieh"],
+    "center": [31.9547, 35.8622],
+    "radius_km": 2.5
   },
   {
     "zone_id": "TLA_AL_ALI",
@@ -69,7 +83,9 @@
     "fee_jod": 3.0,
     "available": true,
     "estimated_minutes": 35,
-    "aliases": ["تلاع العلي", "تلاع", "خلدا تلاع", "tla al ali"]
+    "aliases": ["تلاع العلي", "تلاع", "خلدا تلاع", "tla al ali"],
+    "center": [31.9960, 35.8630],
+    "radius_km": 3.0
   },
   {
     "zone_id": "DAHIYAT_AL_RASHEED",
@@ -78,7 +94,9 @@
     "fee_jod": 2.5,
     "available": true,
     "estimated_minutes": 30,
-    "aliases": ["ضاحية الرشيد", "الرشيد", "المدينة الرياضية", "dahiyat al rasheed"]
+    "aliases": ["ضاحية الرشيد", "الرشيد", "المدينة الرياضية", "dahiyat al rasheed"],
+    "center": [32.0020, 35.8880],
+    "radius_km": 2.5
   },
   {
     "zone_id": "MARJ_AL_HAMAM",
@@ -87,7 +105,9 @@
     "fee_jod": 4.0,
     "available": true,
     "estimated_minutes": 45,
-    "aliases": ["مرج الحمام", "المرج", "marj al hamam"]
+    "aliases": ["مرج الحمام", "المرج", "marj al hamam"],
+    "center": [31.9080, 35.8500],
+    "radius_km": 4.5
   },
   {
     "zone_id": "MUQABALAIN",
@@ -96,7 +116,9 @@
     "fee_jod": 3.5,
     "available": true,
     "estimated_minutes": 40,
-    "aliases": ["المقابلين", "مقابلين", "الياسمين", "muqabalain"]
+    "aliases": ["المقابلين", "مقابلين", "الياسمين", "muqabalain"],
+    "center": [31.9020, 35.9080],
+    "radius_km": 3.5
   },
   {
     "zone_id": "MARQA",
@@ -105,7 +127,9 @@
     "fee_jod": 2.5,
     "available": true,
     "estimated_minutes": 30,
-    "aliases": ["ماركا", "ماركا الشمالية", "marka"]
+    "aliases": ["ماركا", "ماركا الشمالية", "marka"],
+    "center": [31.9780, 35.9800],
+    "radius_km": 3.5
   },
   {
     "zone_id": "ZARQA",
@@ -114,7 +138,9 @@
     "fee_jod": 5.0,
     "available": true,
     "estimated_minutes": 55,
-    "aliases": ["الزرقاء", "زرقا", "الرصيفة", "zarqa"]
+    "aliases": ["الزرقاء", "زرقا", "الرصيفة", "zarqa"],
+    "center": [32.0728, 36.0880],
+    "radius_km": 8.0
   },
   {
     "zone_id": "SALT",
@@ -123,7 +149,9 @@
     "fee_jod": 5.0,
     "available": true,
     "estimated_minutes": 55,
-    "aliases": ["السلط", "سلط", "الفحيص", "salt"]
+    "aliases": ["السلط", "سلط", "الفحيص", "salt"],
+    "center": [32.0392, 35.7272],
+    "radius_km": 7.0
   },
   {
     "zone_id": "IRBID",
@@ -132,7 +160,9 @@
     "fee_jod": 0.0,
     "available": false,
     "estimated_minutes": 120,
-    "aliases": ["اربد", "إربد", "irbid"]
+    "aliases": ["اربد", "إربد", "irbid"],
+    "center": [32.5556, 35.8500],
+    "radius_km": 10.0
   },
   {
     "zone_id": "AQABA",
@@ -141,7 +171,9 @@
     "fee_jod": 0.0,
     "available": false,
     "estimated_minutes": 240,
-    "aliases": ["العقبة", "عقبة", "عقبه", "aqaba"]
+    "aliases": ["العقبة", "عقبة", "عقبه", "aqaba"],
+    "center": [29.5321, 35.0063],
+    "radius_km": 10.0
   },
   {
     "zone_id": "KARAK",
@@ -150,6 +182,8 @@
     "fee_jod": 0.0,
     "available": false,
     "estimated_minutes": 150,
-    "aliases": ["الكرك", "كرك", "karak"]
+    "aliases": ["الكرك", "كرك", "karak"],
+    "center": [31.1853, 35.7048],
+    "radius_km": 8.0
   }
 ]

@@ -18,12 +18,14 @@ COPY contracts ./contracts
 COPY src ./src
 COPY data ./data
 COPY samples ./samples
-COPY scripts ./scripts
-COPY evals ./evals
 
 RUN pip install --upgrade pip && pip install .
 
-RUN mkdir -p /app/data/runtime/invoices
+RUN useradd --create-home --shell /bin/bash appuser \
+    && mkdir -p /app/data/runtime/invoices \
+    && chown -R appuser:appuser /app/data/runtime
+
+USER appuser
 
 EXPOSE 8000
 

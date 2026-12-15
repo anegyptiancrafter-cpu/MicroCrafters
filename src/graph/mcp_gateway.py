@@ -122,6 +122,19 @@ class MCPToolGateway:
             data = _extract_result(res)
             return list(data) if isinstance(data, list) else []
 
+    def ensure_sheets_schema(self) -> None:
+        """Ensure the tenant-scoped sheets mirror schema and default seed rows exist."""
+        self._sheets_backend._init_schema()
+        self._sheets_backend.seed_defaults_if_empty()
+
+    def set_order_status(
+        self, order_id: str, new_status: str, *, only_from: str | None = None
+    ) -> dict[str, Any] | None:
+        """Transition an order status in the sheets mirror without exposing private backend state."""
+        return self._sheets_backend.set_order_status(
+            order_id, new_status, only_from=only_from
+        )
+
     async def upsert_order(self, req: UpsertOrderRequest) -> dict[str, Any]:
         async with Client(sheets_mcp) as client:
             res = await client.call_tool("upsert_order", {"request": req.model_dump()})

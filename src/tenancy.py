@@ -59,6 +59,8 @@ def clear_tenant_cache() -> None:
     """Clear cached tenant initialization state (e.g. on DB switch or test reset)."""
     with _LOCK:
         _READY.clear()
+    with _ROUTE_LOCK:
+        _ROUTE_TABLE_READY.clear()
 
 
 def ensure_tenant(engine: Any, tenant: str) -> None:
@@ -89,9 +91,7 @@ def ensure_tenant(engine: Any, tenant: str) -> None:
 
             engine.nodes.ledger._init_schema()
             engine.nodes.memory_store._init_schema()
-            gw = engine.nodes.gateway._sheets_backend
-            gw._init_schema()
-            gw.seed_defaults_if_empty()
+            engine.nodes.gateway.ensure_sheets_schema()
             for backend in (
                 sheets_server._backend(),
                 calendar_server._backend(),
@@ -106,6 +106,23 @@ def ensure_tenant(engine: Any, tenant: str) -> None:
 
 # --- chat -> bakery routing (lives in the shared space) -------------------------------------
 
+_ROUTE_TABLE_READY: set[str] = set()
+_ROUTE_LOCK = threading.Lock()
+
+
+def _ensure_route_table(conn: Any, db_key: str) -> None:
+    if db_key in _ROUTE_TABLE_READY:
+        return
+    with _ROUTE_LOCK:
+        if db_key in _ROUTE_TABLE_READY:
+            return
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS tenant_routes ("
+            "chat_key TEXT PRIMARY KEY, tenant TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        conn.commit()
+        _ROUTE_TABLE_READY.add(db_key)
+
 
 def _chat_key(channel: str, chat_id: str) -> str:
     return hashlib.sha256(f"{channel}:{chat_id}".encode()).hexdigest()
@@ -118,32 +135,30 @@ def bind_route(
     from src.sqlite_utils import connect_sqlite
 
     key = _chat_key(channel, chat_id)
+    db_key = str(db_path)
+    now_iso = datetime.now(UTC).isoformat()
     with tenant_scope(None):
         conn = connect_sqlite(db_path)
         try:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS tenant_routes ("
-                "chat_key TEXT PRIMARY KEY, tenant TEXT NOT NULL, updated_at TEXT NOT NULL)"
-            )
+            _ensure_route_table(conn, db_key)
             if allow_overwrite:
                 conn.execute(
                     "INSERT OR REPLACE INTO tenant_routes (chat_key, tenant, updated_at) "
                     "VALUES (?, ?, ?)",
-                    (key, tenant, datetime.now(UTC).isoformat()),
+                    (key, tenant, now_iso),
                 )
                 conn.commit()
                 return True
+            conn.execute(
+                "INSERT INTO tenant_routes (chat_key, tenant, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT (chat_key) DO NOTHING",
+                (key, tenant, now_iso),
+            )
+            conn.commit()
             row = conn.execute(
                 "SELECT tenant FROM tenant_routes WHERE chat_key = ?", (key,)
             ).fetchone()
-            if row is not None:
-                return str(row["tenant"]) == tenant
-            conn.execute(
-                "INSERT INTO tenant_routes (chat_key, tenant, updated_at) VALUES (?, ?, ?)",
-                (key, tenant, datetime.now(UTC).isoformat()),
-            )
-            conn.commit()
-            return True
+            return bool(row and str(row["tenant"]) == tenant)
         finally:
             conn.close()
 
@@ -151,14 +166,11 @@ def bind_route(
 def lookup_route(db_path: Any, channel: str, chat_id: str) -> str | None:
     from src.sqlite_utils import connect_sqlite
 
+    db_key = str(db_path)
     with tenant_scope(None):
         conn = connect_sqlite(db_path)
         try:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS tenant_routes ("
-                "chat_key TEXT PRIMARY KEY, tenant TEXT NOT NULL, updated_at TEXT NOT NULL)"
-            )
-            conn.commit()
+            _ensure_route_table(conn, db_key)
             row = conn.execute(
                 "SELECT tenant FROM tenant_routes WHERE chat_key = ?",
                 (_chat_key(channel, chat_id),),
@@ -190,6 +202,8 @@ def bakery_name_for_tenant(db_path: Any, tenant: str) -> str | None:
 
 def list_active_tenants(db_path: Any) -> list[str]:
     """Return all registered bakery tenant identifiers in deterministic order."""
+    import logging
+
     from src.sqlite_utils import connect_sqlite
 
     with tenant_scope(None):
@@ -197,6 +211,9 @@ def list_active_tenants(db_path: Any) -> list[str]:
         try:
             rows = conn.execute("SELECT user_id FROM dashboard_users").fetchall()
         except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception(
+                "Failed to list active tenants from %s", db_path
+            )
             return []
         finally:
             conn.close()

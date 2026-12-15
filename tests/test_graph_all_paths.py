@@ -228,7 +228,7 @@ async def test_path3_owner_ops_and_cancel_escalation(tmp_path: Path) -> None:
         )
         assert ops_done["order_record"]["status"] == "dispatched"
 
-        # Cancel escalation (seeded confirmed customer 0790000002 with 10.5 JOD deposit)
+        # Cancel escalation (seeded confirmed customer 0790000002 with 0.0 JOD deposit)
         canc = await engine.process_message(
             thread_id="cancel-esc-001",
             customer_phone="0790000002",
@@ -238,7 +238,7 @@ async def test_path3_owner_ops_and_cancel_escalation(tmp_path: Path) -> None:
         assert canc["interrupted"] is True
         assert canc["approval_card"]["card_type"] == "cancel_escalation"
         assert canc["approval_card"]["existing_order_id"] == "ORD-THURS-002"
-        assert canc["approval_card"]["existing_deposit_jod"] == 10.5
+        assert canc["approval_card"]["existing_deposit_jod"] == 0.0
         # Verify order is NOT cancelled yet before owner approval!
         existing_before = engine.nodes.gateway._sheets_backend.read_customer_last_order("0790000002")
         assert existing_before is not None and existing_before["status"] == "confirmed"

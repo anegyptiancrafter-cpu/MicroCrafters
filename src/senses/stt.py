@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from contracts.schemas import STTResult
-from src.config import Settings
-from src.observability.tracing import record_generation_usage, traced_generation
+from src.config import Settings, get_active_settings
+from src.observability.tracing import record_generation_usage, redact_secrets, traced_generation
 from src.senses.audio_utils import detect_audio_mime_type, validate_audio_bytes
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,109 @@ JORDANIAN_BAKERY_KEYTERMS = [
     "برازق",
     "فستق حلبي",
 ]
+
+_COMMON_ORDER_TERMS = [
+    "استلام",
+    "توصيل",
+    "كيلو",
+    "صينية",
+    "علبة",
+    "دينار",
+    "بكرة",
+    "اليوم",
+    "الساعة",
+]
+
+_STT_PROMPT_LOCK = threading.Lock()
+_STT_PROMPT_CACHE: dict[tuple[str, str, str, int], str] = {}
+
+
+def clear_stt_prompt_cache() -> None:
+    """Clear cached domain vocabulary prompts (e.g. after catalog/zone updates or in tests)."""
+    with _STT_PROMPT_LOCK:
+        _STT_PROMPT_CACHE.clear()
+
+
+def build_stt_domain_prompt(
+    tenant_id: str | None = None,
+    *,
+    settings: Settings | None = None,
+    max_chars: int = 800,
+) -> str:
+    """Build and cache a compact Jordanian bakery + delivery-zone prompt for Whisper STT."""
+    from src.tenancy import current_tenant
+
+    cfg = settings or get_active_settings()
+    t_key = tenant_id if tenant_id is not None else (current_tenant() or "default")
+    menu_path = cfg.resolve_path(cfg.menu_catalog_path)
+    zones_path = cfg.resolve_path(cfg.delivery_zones_path)
+    cache_key = (t_key, str(menu_path), str(zones_path), max_chars)
+    with _STT_PROMPT_LOCK:
+        cached = _STT_PROMPT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: Any) -> None:
+        val = str(raw or "").strip()
+        if not val or val in seen:
+            return
+        seen.add(val)
+        terms.append(val)
+
+    # 1. Core ordering vocabulary first
+    for t in _COMMON_ORDER_TERMS:
+        _add(t)
+
+    # 2. Menu item Arabic names (+ concise English aliases if space permits)
+    try:
+        items = json.loads(menu_path.read_text(encoding="utf-8"))
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict):
+                    _add(it.get("name_ar"))
+    except (OSError, ValueError):
+        for t in JORDANIAN_BAKERY_KEYTERMS:
+            _add(t)
+
+    # 3. Delivery zone Arabic names and primary Arabic alias
+    try:
+        zones = json.loads(zones_path.read_text(encoding="utf-8"))
+        if isinstance(zones, list):
+            for z in zones:
+                if not isinstance(z, dict):
+                    continue
+                _add(z.get("name_ar"))
+                aliases = z.get("aliases")
+                if isinstance(aliases, list):
+                    for a in aliases:
+                        a_str = str(a or "").strip()
+                        if a_str and any("\u0600" <= ch <= "\u06ff" for ch in a_str):
+                            _add(a_str)
+                            break
+    except (OSError, ValueError):
+        pass
+
+    # Join cleanly up to max_chars without cutting mid-term
+    header = "لهجة أردنية لطلبات مخبز وحلويات: "
+    budget = max(0, max_chars - len(header))
+    selected: list[str] = []
+    used = 0
+    for term in terms:
+        sep = 2 if selected else 0  # "، "
+        if used + sep + len(term) > budget:
+            continue
+        selected.append(term)
+        used += sep + len(term)
+    prompt = (header + "، ".join(selected))[:max_chars]
+
+    with _STT_PROMPT_LOCK:
+        if len(_STT_PROMPT_CACHE) > 64:
+            _STT_PROMPT_CACHE.clear()
+        _STT_PROMPT_CACHE[cache_key] = prompt
+    return prompt
 
 
 class DialectSTTService:
@@ -106,6 +211,11 @@ class DialectSTTService:
 
         if self.settings.openai_api_key:
             res = self._transcribe_openai(audio_bytes, filename, validation.duration_sec)
+            if res is not None:
+                return res
+
+        if self.settings.groq_api_key:
+            res = self._transcribe_groq_whisper(audio_bytes, filename, validation.duration_sec)
             if res is not None:
                 return res
 
@@ -183,7 +293,10 @@ class DialectSTTService:
                 )
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("ElevenLabs Scribe v2 failed (%s); trying Gemini Audio fallback STT.", exc)
+            logger.warning(
+                "ElevenLabs Scribe v2 failed (%s); trying Gemini Audio fallback STT.",
+                redact_secrets(str(exc)),
+            )
             return None
 
     def _transcribe_gemini(
@@ -200,13 +313,13 @@ class DialectSTTService:
             return None
 
         mime_type = detect_audio_mime_type(audio_bytes, filename)
+        domain_prompt = build_stt_domain_prompt(settings=self.settings)
         client = genai.Client(api_key=self.settings.gemini_api_key)
         prompt = (
             "Transcribe the spoken speech in this audio verbatim in its original language/dialect "
             "(Jordanian/Levantine/Egyptian Arabic or English). "
-            "Include Jordanian bakery terms accurately if spoken (e.g. "
-            + "، ".join(JORDANIAN_BAKERY_KEYTERMS)
-            + "). Return ONLY the exact spoken transcript text with zero explanation or markdown. "
+            f"Domain vocabulary hint: {domain_prompt}. "
+            "Return ONLY the exact spoken transcript text with zero explanation or markdown. "
             "If there is only silence, beep, or unintelligible noise with no speech, return an empty string."
         )
         models_to_try = self.settings.gemini_model_chain
@@ -241,7 +354,11 @@ class DialectSTTService:
                     )
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Gemini Audio STT model %s failed (%s); trying next.", model_name, exc)
+                logger.warning(
+                    "Gemini Audio STT model %s failed (%s); trying next.",
+                    model_name,
+                    redact_secrets(str(exc)),
+                )
                 continue
         return None
 
@@ -251,6 +368,7 @@ class DialectSTTService:
         filename: str,
         duration_sec: float,
     ) -> STTResult | None:
+        domain_prompt = build_stt_domain_prompt(settings=self.settings)
         try:
             with traced_generation(
                 "transcribe-audio",
@@ -260,8 +378,7 @@ class DialectSTTService:
                 data = {
                     "model": self.settings.openai_stt_model,
                     "language": "ar",
-                    "prompt": "لهجة أردنية لطلبات مخبز وحلويات: "
-                    + "، ".join(JORDANIAN_BAKERY_KEYTERMS),
+                    "prompt": domain_prompt,
                 }
                 resp = client.post(
                     "https://api.openai.com/v1/audio/transcriptions",
@@ -283,7 +400,53 @@ class DialectSTTService:
                 )
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("OpenAI STT failed (%s); trying local Whisper.", exc)
+            logger.warning("OpenAI STT failed (%s); trying next STT provider.", redact_secrets(str(exc)))
+            return None
+
+    def _transcribe_groq_whisper(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        duration_sec: float,
+    ) -> STTResult | None:
+        domain_prompt = build_stt_domain_prompt(settings=self.settings)
+        model_id = "whisper-large-v3-turbo"
+        base_url = self.settings.groq_base_url.rstrip("/")
+        try:
+            with traced_generation(
+                "transcribe-audio",
+                model=f"groq:{model_id}",
+            ), httpx.Client(timeout=20.0) as client:
+                files = {"file": (filename, io.BytesIO(audio_bytes), "application/octet-stream")}
+                data = {
+                    "model": model_id,
+                    "language": "ar",
+                    "prompt": domain_prompt,
+                }
+                resp = client.post(
+                    f"{base_url}/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {self.settings.groq_api_key}"},
+                    data=data,
+                    files=files,
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+            text = str(payload.get("text", "")).strip()
+            return self._apply_confidence_gate(
+                STTResult(
+                    transcript=text,
+                    confidence=0.85 if text else 0.0,
+                    language="ar",
+                    duration_sec=duration_sec,
+                    provider="groq_whisper",
+                    keyterms_used=JORDANIAN_BAKERY_KEYTERMS,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Groq Whisper STT failed (%s); trying local Whisper.",
+                redact_secrets(str(exc)),
+            )
             return None
 
     def _transcribe_faster_whisper(
@@ -295,6 +458,7 @@ class DialectSTTService:
             from faster_whisper import WhisperModel  # type: ignore[import-not-found]
         except ImportError:
             return None
+        domain_prompt = build_stt_domain_prompt(settings=self.settings)
         try:
             with traced_generation(
                 "transcribe-audio",
@@ -304,7 +468,7 @@ class DialectSTTService:
                 segments, info = model.transcribe(
                     io.BytesIO(audio_bytes),
                     language="ar",
-                    initial_prompt="، ".join(JORDANIAN_BAKERY_KEYTERMS),
+                    initial_prompt=domain_prompt,
                 )
                 seg_list = list(segments)
                 text = " ".join(seg.text.strip() for seg in seg_list).strip()
@@ -320,7 +484,7 @@ class DialectSTTService:
                 )
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("faster-whisper failed (%s).", exc)
+            logger.warning("faster-whisper failed (%s).", redact_secrets(str(exc)))
             return None
 
     def _local_fallback_transcribe(

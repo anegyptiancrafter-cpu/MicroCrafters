@@ -33,6 +33,7 @@ FONT_CANDIDATES = [
 ]
 
 _INVOICE_TABLE_READY: set[str] = set()
+_INVOICE_TABLE_LOCK = threading.Lock()
 
 
 def _store_pdf(settings: Settings, order_id: str, pdf: bytes) -> None:
@@ -43,15 +44,17 @@ def _store_pdf(settings: Settings, order_id: str, pdf: bytes) -> None:
     with closing(connect_sqlite(settings.sqlite_db_file)) as conn:
         from src.tenancy import current_tenant
 
-        ready_key = f"{settings.sqlite_db_file}|{current_tenant()}"
-        if ready_key not in _INVOICE_TABLE_READY or settings.database_url:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS invoice_pdfs ("
-                "order_id TEXT PRIMARY KEY, pdf BLOB NOT NULL, created_at TEXT NOT NULL)"
-            )
-            _INVOICE_TABLE_READY.add(ready_key)
-            if settings.database_url:
-                conn.execute("ALTER TABLE invoice_pdfs ENABLE ROW LEVEL SECURITY")
+        ready_key = f"{settings.sqlite_db_file}|{settings.database_url}|{current_tenant()}"
+        if ready_key not in _INVOICE_TABLE_READY:
+            with _INVOICE_TABLE_LOCK:
+                if ready_key not in _INVOICE_TABLE_READY:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS invoice_pdfs ("
+                        "order_id TEXT PRIMARY KEY, pdf BLOB NOT NULL, created_at TEXT NOT NULL)"
+                    )
+                    if settings.database_url:
+                        conn.execute("ALTER TABLE invoice_pdfs ENABLE ROW LEVEL SECURITY")
+                    _INVOICE_TABLE_READY.add(ready_key)
         conn.execute(
             "INSERT OR REPLACE INTO invoice_pdfs (order_id, pdf, created_at) VALUES (?, ?, ?)",
             (order_id, pdf, datetime.now(UTC).isoformat()),
