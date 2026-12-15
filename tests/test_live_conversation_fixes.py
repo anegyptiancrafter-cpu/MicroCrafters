@@ -446,3 +446,109 @@ async def test_bug5_stt_hallucination_guard_and_prompt_tuning(tmp_path: Path) ->
         assert "بات لك إذن" not in res["customer_reply"]
     finally:
         await engine.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_voice_full_menu_after_reset_zero_llm_and_broad_deferral_guard(
+    tmp_path: Path,
+) -> None:
+    """Voice full-menu phrases after /reset return full menu with zero LLM calls; broad deferral blocked."""
+    import base64
+    import io
+    import math
+    import struct
+    import wave
+
+    def _valid_tone_wav() -> str:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            frames = b"".join(
+                struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 16000)))
+                for i in range(16000)
+            )
+            wf.writeframes(frames)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    # Broad fake-deferral verifier regression checks
+    blocked_promises = (
+        "أكيد، رح أتواصل مع المالك وأرسل لك القائمة بأقرب وقت.",
+        "راح أكلم الإدارة وأبلغك بالموعد لاحقاً.",
+        "سأتحقق من الشيف وبرجعلك بالتفاصيل بعد شوية.",
+        "ثواني وبرد عليك بخصوص القائمة.",
+        "شوي وبرد لك الرد.",
+        "I will contact the owner and send you the menu shortly.",
+    )
+    for bad in blocked_promises:
+        ver = verify_reply(bad, {})
+        assert ver.ok is False, f"Verifier failed to block: {bad!r}"
+        assert any(v.kind == "deferral" for v in ver.violations), f"Missing deferral kind for {bad!r}"
+        dec = select_verified_reply(bad, "تفضل القائمة الكاملة.", {}, lang="ar")
+        assert dec.source == "fallback"
+        assert dec.reply == "تفضل القائمة الكاملة."
+
+    # Same phrase allowed only if an actual HITL approval card was dispatched in this turn
+    ver_allowed = verify_reply(
+        "تم رفع طلبك — رح أتواصل مع المالك بأقرب وقت.",
+        {"hitl_card_dispatched_this_turn": True},
+    )
+    assert not any(v.kind == "deferral" for v in ver_allowed.violations)
+
+    # Exact voice-turn flow right after /reset with zero LLM calls allowed
+    engine = MicroCraftWorkflowEngine(_settings(tmp_path))
+    await engine.startup()
+    try:
+        llm_called = {"count": 0}
+
+        def _forbid_llm(*_args: object, **_kwargs: object) -> str:
+            llm_called["count"] += 1
+            raise AssertionError("LLM must NOT be called for deterministic full-menu voice request")
+
+        engine.nodes.s2_responder.format_fast_inquiry_reply = _forbid_llm  # type: ignore[method-assign]
+        wav_b64 = _valid_tone_wav()
+        voice_queries = (
+            "هاتلي الـ menu يا أسا.",
+            "ابعتلي الـmenu يا باشا",
+            "هاتلي المنيو",
+            "عايز الmenu",
+        )
+        for idx, transcript in enumerate(voice_queries):
+            tid = f"voice-menu-reset-{idx}"
+            rst = await handle_inbound(
+                InboundMessage(
+                    channel="telegram",
+                    user_ref="u-voice-menu",
+                    chat_id="90010",
+                    message_id=f"rst-{idx}",
+                    kind="command",
+                    text="/reset",
+                    timestamp=FIXED_NOW.isoformat(),
+                    thread_id=tid,
+                ),
+                engine,
+            )
+            assert rst["execution_path"] == "COMMAND_RESET"
+            res = await engine.process_message(
+                thread_id=tid,
+                customer_phone="0790000799",
+                customer_name="عميل",
+                text="",
+                message_kind="audio",
+                audio_filename="voice.wav",
+                audio_bytes_b64=wav_b64,
+                transcript_hint=transcript,
+                stt_provider_override="sample_fixture",
+            )
+            assert res["execution_path"] == "FAST_INQUIRY"
+            assert llm_called["count"] == 0
+            reply = res["customer_reply"]
+            assert "كنافة" in reply
+            assert "معمول" in reply
+            assert "كيك" in reply
+            assert "براونيز" in reply
+            assert "المالك" not in reply
+            assert "بأقرب وقت" not in reply
+    finally:
+        await engine.shutdown()

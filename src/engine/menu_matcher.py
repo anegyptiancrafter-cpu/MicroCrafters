@@ -597,8 +597,10 @@ class MenuMatcher:
         )
         if any(m in norm_q or m in low_q for m in _norm_markers(browse_markers)):
             return True
-        # Handle code-switched voice phrases like "الـ menu كده لو سمحت الـ menu"
-        return bool(re.search(r"(?<![a-z])(?:menu|catalog|catalogue)(?![a-z])", low_q))
+        # Handle code-switched voice phrases like "الـ menu", "الـmenu", "الmenu", "al-menu"
+        de_tatweel = re.sub(r"ـ+", "", low_q)
+        de_prefixed = re.sub(r"(?:^|\s)(?:ال|al)[\s\-]*(?=(?:menu|catalog|catalogue)\b)", " ", de_tatweel)
+        return bool(re.search(r"(?<![a-z])(?:menu|catalog|catalogue)(?![a-z])", de_prefixed))
 
     def search_menu_for_inquiry(self, query_text: str, top_k: int = 4) -> list[MenuCatalogItem]:
         """Return top matching catalog items for read-only customer price inquiries."""
