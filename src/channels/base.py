@@ -839,6 +839,7 @@ async def _handle_inbound(
             run_id=run_id,
             chat_id=message.chat_id,
             is_owner=message.is_owner,
+            resolved_zone_code=resolved_zone_code,
         )
     except Exception as exc:  # noqa: BLE001
         safe_err = redact_secrets(str(exc))[:240]

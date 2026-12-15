@@ -131,6 +131,12 @@ def test_build_order_ics_rfc5545_and_no_pii() -> None:
     # Ensure no synthetic/raw phone numbers leak
     assert "079" not in text
 
+    # Missing or unparseable slot_start must raise rather than fabricating a timestamp
+    with pytest.raises(ValueError):
+        build_order_ics(order_id="ORD-BAD", slot_start="")
+    with pytest.raises(ValueError):
+        build_order_ics(order_id="ORD-BAD", slot_start="not-a-date")
+
 
 async def test_telegram_send_document_uses_ics_mime_type(tmp_path: Path) -> None:
     seen_ct: list[str] = []
@@ -221,6 +227,22 @@ async def test_executor_ics_dispatch_is_idempotent_and_non_blocking(tmp_path: Pa
     )
     eff = ledger.get_effect(card_fail.approval_id, "send_ics:ORD-ICS-FAIL")
     assert eff is not None and eff["status"] == "failed"
+
+    # Missing/unparseable slot_start must skip gracefully without claiming effects
+    card_bad_slot = _sample_card("ORD-ICS-BADSLOT")
+    await executor._dispatch_order_ics_invites(
+        card=card_bad_slot,
+        order_id="ORD-ICS-BADSLOT",
+        slot_start="not-a-valid-date",
+        slot_end=None,
+        delivery_mode="delivery",
+        final_pricing=card_bad_slot.pricing,  # type: ignore[arg-type]
+        customer_chat_id="111222",
+        gateway=gw,
+        dispatches=[],
+    )
+    assert len(sent_docs) == 2
+    assert ledger.get_effect(card_bad_slot.approval_id, "send_ics:ORD-ICS-BADSLOT") is None
     _ = OwnerDecision
 
 
@@ -370,6 +392,23 @@ async def test_telegram_location_handler_privacy_and_coverage_and_rate_limit(
             }
         )
         assert res_rl["status"] == "rate_limited"
+
+        # resolved_zone_code deterministically drives order_draft & pricing even without zone text
+        res_det = await engine.process_message(
+            thread_id="tg-pin-det-1",
+            customer_phone="0790000044",
+            customer_name="عميل تجريبي",
+            text="بدي ٢ كنافة نابلسية بكرا ٥ العصر",
+            channel="telegram",
+            resolved_zone_code="ABDOUN",
+        )
+        draft = res_det.get("order_draft") or {}
+        assert draft.get("delivery_zone_id") == "ABDOUN"
+        assert draft.get("delivery_fee_jod") == 3.5
+        if res_det.get("delivery_zone"):
+            assert res_det["delivery_zone"].get("zone_id") == "ABDOUN"
+        if res_det.get("pricing"):
+            assert res_det["pricing"].get("delivery_fee_jod") == 3.5
     finally:
         await engine.shutdown()
 

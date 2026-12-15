@@ -818,6 +818,29 @@ class OrderExecutor:
         from src.observability.tracing import redact_secrets
 
         log = logging.getLogger(__name__)
+        if not str(slot_start or "").strip():
+            log.info("Skipping .ics invite for %s: missing slot_start", order_id)
+            return
+
+        items_summary = "، ".join(
+            f"{ln.quantity:g} {ln.name_ar}" for ln in card.lines if getattr(ln, "name_ar", "")
+        )
+        try:
+            ics_bytes = build_order_ics(
+                order_id=order_id,
+                slot_start=slot_start,
+                slot_end=slot_end,
+                delivery_mode=delivery_mode,
+                delivery_zone=card.delivery_zone,
+                items_summary=items_summary,
+                total_jod=float(final_pricing.total_jod),
+                bakery_name=self.settings.bakery_name_ar or "WASLA Bakery",
+                timezone_name=self.settings.timezone,
+            )
+        except ValueError:
+            log.warning("Skipping .ics invite for %s: unparseable slot_start", order_id)
+            return
+
         targets: list[tuple[str, str]] = []
         if customer_chat_id:
             targets.append((f"send_ics:{order_id}", customer_chat_id))
@@ -846,20 +869,6 @@ class OrderExecutor:
         if not pending_targets:
             return
 
-        items_summary = "، ".join(
-            f"{ln.quantity:g} {ln.name_ar}" for ln in card.lines if getattr(ln, "name_ar", "")
-        )
-        ics_bytes = build_order_ics(
-            order_id=order_id,
-            slot_start=slot_start,
-            slot_end=slot_end,
-            delivery_mode=delivery_mode,
-            delivery_zone=card.delivery_zone,
-            items_summary=items_summary,
-            total_jod=float(final_pricing.total_jod),
-            bakery_name=self.settings.bakery_name_ar or "WASLA Bakery",
-            timezone_name=self.settings.timezone,
-        )
         filename = f"order-{order_id}.ics"
         caption = html.escape(f"📅 أضف موعد الطلب {order_id} إلى تقويمك (تذكير قبل ساعة)")
         tmp_path: Path | None = None

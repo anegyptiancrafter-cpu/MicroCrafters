@@ -258,6 +258,7 @@ class MicroCraftWorkflowEngine:
         chat_id: str | None = None,
         is_owner: bool = False,
         simulate_crash_after_effect: str | None = None,
+        resolved_zone_code: str | None = None,
     ) -> dict[str, Any]:
         """Run a customer or owner turn through LangGraph until END or HITL interrupt()."""
         graph = await self._ensure_started()
@@ -305,6 +306,7 @@ class MicroCraftWorkflowEngine:
             "dry_run_report": None,
             "verification_report": None,
             "multi_intent_summary": None,
+            "resolved_zone_code": resolved_zone_code,
             "simulate_crash_after_effect": simulate_crash_after_effect,
         }
 
