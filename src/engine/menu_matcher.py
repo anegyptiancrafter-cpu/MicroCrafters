@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+from decimal import Decimal
+from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
+from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 
 from contracts.schemas import (
@@ -680,3 +685,452 @@ class MenuMatcher:
                     found.append(zone)
                     break
         return found
+
+    # ------------------------------------------------------------------
+    # Deterministic Arabic Fuzzy Menu Similarity Engine (zero LLM calls)
+    # ------------------------------------------------------------------
+    def _ensure_fuzzy_index(self) -> tuple[
+        list[tuple[MenuCatalogItem, list[str], list[str], list[str]]],
+        dict[str, float],
+    ]:
+        cached = getattr(self, "_fuzzy_index_cache", None)
+        if cached is not None:
+            return cached
+
+        entries: list[tuple[MenuCatalogItem, list[str], list[str], list[str]]] = []
+        df: dict[str, int] = {}
+        for item in self.catalog:
+            # Build clean reference names (Arabic name + Arabic aliases)
+            raw_names = [item.name_ar, *[a for a in (item.aliases or []) if any("\u0600" <= ch <= "\u06ff" for ch in a)]]
+            norm_names: list[str] = []
+            seen_n: set[str] = set()
+            for nm in raw_names:
+                n = normalize_arabic_for_matching(nm)
+                if n and n not in seen_n:
+                    seen_n.add(n)
+                    norm_names.append(n)
+            raw_toks = _item_content_tokens(item.name_ar)
+            stem_toks = [strip_arabic_prefixes(t) for t in raw_toks]
+            doc_set = set(stem_toks)
+            for t in doc_set:
+                df[t] = df.get(t, 0) + 1
+            entries.append((item, norm_names, raw_toks, stem_toks))
+
+        n_docs = max(1, len(self.catalog))
+        idf = {t: math.log((n_docs + 1.0) / (count + 1.0)) + 1.0 for t, count in df.items()}
+        cached = (entries, idf)
+        self._fuzzy_index_cache = cached
+        return cached
+
+    def _zone_strip_tokens(self) -> frozenset[str]:
+        cached = getattr(self, "_zone_strip_cache", None)
+        if cached is not None:
+            return cached
+        toks: set[str] = set()
+        for zone in self.zones:
+            if zone.zone_id == "PICKUP":
+                continue
+            for nm in (zone.name_ar, *(zone.aliases or [])):
+                for t in normalize_arabic_for_matching(nm).split():
+                    if len(t) >= 3:
+                        toks.add(t)
+                        toks.add(strip_arabic_prefixes(t))
+        res = frozenset(toks)
+        self._zone_strip_cache = res
+        return res
+
+    def match_menu_fuzzy(self, query_text: str) -> FuzzyMenuMatchResult:
+        """Score a noisy Arabic voice/text utterance against the active tenant's catalog.
+
+        Deterministic, zero-LLM, precision-first:
+        - `direct`: score >= DIRECT_MATCH_THRESHOLD with exact core token alignment
+        - `single_suggestion`: clear top-1 winner above SUGGESTION_MIN_THRESHOLD
+        - `disambiguation`: top-2 within MARGIN_DELTA above SUGGESTION_MIN_THRESHOLD
+        - `none`: empty query, unrelated noise, or below threshold / anchor floor
+        """
+        raw_q = (query_text or "").strip()
+        if not raw_q:
+            return FuzzyMenuMatchResult(mode="none", candidates=[], cleaned_query="")
+
+        # Strip zone/address noise tokens when extracting item query tokens
+        extra_strip = self._zone_strip_tokens()
+        q_tokens = extract_query_content_tokens(raw_q, extra_stop_tokens=extra_strip)
+        if not q_tokens:
+            return FuzzyMenuMatchResult(mode="none", candidates=[], cleaned_query="")
+
+        q_stems = [strip_arabic_prefixes(t) for t in q_tokens]
+        cleaned_query = " ".join(q_stems)
+        q_phon = [arabic_phonetic_skeleton(t) for t in q_stems]
+
+        entries, idf = self._ensure_fuzzy_index()
+        if not entries:
+            return FuzzyMenuMatchResult(mode="none", candidates=[], cleaned_query=cleaned_query)
+
+        scored: list[tuple[FuzzyMenuCandidate, bool]] = []
+        q_tri_str = f" {cleaned_query} "
+        for item, norm_names, raw_item_toks, stem_item_toks in entries:
+            if not stem_item_toks:
+                continue
+            item_phon = [arabic_phonetic_skeleton(t) for t in stem_item_toks]
+
+            # Signal 1: IDF-weighted soft token recall (0.60 q_cov + 0.40 i_cov)
+            q_num = 0.0
+            q_den = 0.0
+            matched_toks: list[str] = []
+            max_tok_sim = 0.0
+            exact_stem_hits = 0
+            for q_raw, q_st in zip(q_tokens, q_stems, strict=False):
+                best_sim = 0.0
+                best_idf = 1.0
+                best_item_tok = ""
+                best_exact = False
+                for i_raw, i_st in zip(raw_item_toks, stem_item_toks, strict=False):
+                    if q_raw == i_raw or q_st == i_st:
+                        sim = 1.0
+                        is_ex = True
+                    else:
+                        sim = _char_token_similarity(q_st, i_st)
+                        is_ex = False
+                    if sim > best_sim:
+                        best_sim = sim
+                        best_idf = idf.get(i_st, 1.0)
+                        best_item_tok = i_st
+                        best_exact = is_ex
+                if best_sim >= FUZZY_TOKEN_NOISE_FLOOR:
+                    q_num += best_idf * best_sim
+                    q_den += max(best_idf, 1.0)
+                    matched_toks.append(best_item_tok)
+                    if best_sim > max_tok_sim:
+                        max_tok_sim = best_sim
+                    if best_exact:
+                        exact_stem_hits += 1
+                else:
+                    q_den += max(best_idf, 1.0)
+            q_cov = q_num / q_den if q_den > 0 else 0.0
+
+            i_num = 0.0
+            i_den = 0.0
+            for i_st in stem_item_toks:
+                w = idf.get(i_st, 1.0)
+                i_den += w
+                best_i_sim = max(
+                    (1.0 if q_st == i_st else _char_token_similarity(q_st, i_st) for q_st in q_stems),
+                    default=0.0,
+                )
+                if best_i_sim >= FUZZY_TOKEN_NOISE_FLOOR:
+                    i_num += w * best_i_sim
+            i_cov = i_num / i_den if i_den > 0 else 0.0
+            s_tok = 0.60 * q_cov + 0.40 * i_cov
+
+            # Minimum anchor rule: require >= 1 token with char sim >= 0.72
+            if max_tok_sim < FUZZY_MIN_ANCHOR_SIM:
+                continue
+
+            # Signal 2: Character 3-gram Dice similarity (best across cleaned name + aliases)
+            item_core_str = " ".join(stem_item_toks)
+            ngram_candidates = [item_core_str, *norm_names]
+            s_ngram = max(_trigram_dice(q_tri_str, f" {cand} ") for cand in ngram_candidates if cand)
+
+            # Signal 3: Whole-phrase SequenceMatcher similarity
+            s_seq = max(
+                SequenceMatcher(None, cleaned_query, cand).ratio()
+                for cand in ngram_candidates
+                if cand
+            )
+
+            # Signal 4: Arabic phonetic-skeleton token match ratio
+            phon_hits = 0
+            for qp in q_phon:
+                if not qp:
+                    continue
+                if any(
+                    qp == ip or (min(len(qp), len(ip)) >= 3 and _char_token_similarity(qp, ip) >= 0.80)
+                    for ip in item_phon
+                    if ip
+                ):
+                    phon_hits += 1
+            s_phon = phon_hits / len(q_phon) if q_phon else 0.0
+
+            composite = round(
+                0.55 * s_tok + 0.20 * s_ngram + 0.15 * s_seq + 0.10 * s_phon,
+                4,
+            )
+            # Determine if this is an unambiguous direct match (no misheard primary noun)
+            all_query_exact = exact_stem_hits == len(q_stems) and exact_stem_hits >= 1
+            # Also allow direct match when every token matched exactly and core noun is present
+            is_direct = composite >= FUZZY_DIRECT_MATCH_THRESHOLD and all_query_exact
+
+            scored.append(
+                (
+                    FuzzyMenuCandidate(
+                        item_id=item.item_id,
+                        name_ar=item.name_ar,
+                        price_jod=quantize_jod(to_decimal(item.price_jod)),
+                        score=composite,
+                        matched_tokens=list(dict.fromkeys(matched_toks)),
+                        token_score=round(s_tok, 4),
+                        ngram_score=round(s_ngram, 4),
+                    ),
+                    is_direct,
+                )
+            )
+
+        if not scored:
+            return FuzzyMenuMatchResult(mode="none", candidates=[], cleaned_query=cleaned_query)
+
+        scored.sort(key=lambda pair: pair[0].score, reverse=True)
+        top1, top1_direct = scored[0]
+        s1 = top1.score
+        s2 = scored[1][0].score if len(scored) > 1 else 0.0
+
+        # Direct exact match (no typo friction)
+        if top1_direct and (s1 - s2 >= FUZZY_MARGIN_DELTA or len(scored) == 1 or s1 >= 0.92):
+            return FuzzyMenuMatchResult(
+                mode="direct",
+                candidates=[top1],
+                cleaned_query=cleaned_query,
+            )
+
+        # Below suggestion threshold -> never guess wildly
+        if s1 < FUZZY_SUGGESTION_MIN_THRESHOLD:
+            return FuzzyMenuMatchResult(mode="none", candidates=[], cleaned_query=cleaned_query)
+
+        # Ambiguous top-2 within margin
+        if len(scored) > 1 and s2 >= FUZZY_SUGGESTION_MIN_THRESHOLD and (s1 - s2) < FUZZY_MARGIN_DELTA:
+            return FuzzyMenuMatchResult(
+                mode="disambiguation",
+                candidates=[top1, scored[1][0]],
+                cleaned_query=cleaned_query,
+            )
+
+        return FuzzyMenuMatchResult(
+            mode="single_suggestion",
+            candidates=[top1],
+            cleaned_query=cleaned_query,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Fuzzy Arabic Normalization, Stop-word Filtering & Scoring Helpers
+# ---------------------------------------------------------------------------
+
+FUZZY_DIRECT_MATCH_THRESHOLD = 0.88
+FUZZY_SUGGESTION_MIN_THRESHOLD = 0.52
+FUZZY_TOKEN_NOISE_FLOOR = 0.62
+FUZZY_MIN_ANCHOR_SIM = 0.72
+FUZZY_MARGIN_DELTA = 0.08
+FUZZY_HIGH_CONFIDENCE_SINGLE = 0.75
+
+_MATCH_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+_MATCH_PUNCT_RE = re.compile(r"[،؛؟۔«»…ـ.,!?\-()\"'/\\:+*#&|]+")
+_MATCH_PREFIXES: tuple[str, ...] = ("وال", "بال", "كال", "فال", "لل", "ال")
+
+_FUZZY_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        # Colloquial order verbs & fillers (Egyptian + Levantine + MSA)
+        "ماشي", "طيب", "اوكي", "اوك", "تمام", "اخد", "اخذ", "باخد", "هاخد", "باخذ", "هاخذ",
+        "بدي", "بدنا", "عايز", "عاوزه", "عاوز", "ابغي", "ممكن", "لو", "سمحت", "سمحتي",
+        "اعطيني", "عطيني", "هات", "هاتلي", "جيب", "جيبلي", "اطلب", "بطلب", "اريد", "نريد",
+        "حب", "بحب", "احجز", "احجزلي", "احجزيلي", "من", "فضلك", "يا", "اسطي", "اسا", "باشا",
+        "معلم", "بليز", "يلا", "خلص", "خلاص", "في", "علي", "على", "الي", "الى", "عند",
+        "او", "ولا", "و", "بس", "يعني", "كده", "هيك", "شويه", "شو", "ايه", "ايش", "لي",
+        "لك", "لنا", "هذا", "هاذا", "ده", "دي", "ابعت", "ابعتلي", "ابعث", "ابعثلي", "وصل",
+        "وصللي", "ارسلي", "ارسل", "وريني",
+        # Quantities & numbers
+        "واحد", "واحده", "اثنين", "ثنتين", "اتنين", "تلاته", "ثلاثه", "تلات", "ثلاث",
+        "اربعه", "اربع", "خمسه", "خمس", "سته", "ست", "سبعه", "سبع", "تمانيه", "ثمانيه",
+        "تسعه", "تسع", "عشره", "عشر", "نص", "نصف", "ربع", "شخص", "نفر", "اشخاص", "قطع",
+        # Packaging / unit tokens (stripped from query; also excluded from item denominator)
+        "كيلو", "كيلوغرام", "كيلوجرام", "كغ", "غرام", "جرام", "صينيه", "صواني", "بوكس",
+        "علبه", "علب", "قطعه", "حبه", "حبات", "دسته", "صحن", "سدر", "طرد", "كبيره", "صغيره",
+        "وسط", "فاخر", "فاخره", "طازجه", "طازج", "ايطالي", "ايطاليه",
+        # Fulfillment / timing filler words (preserved separately before stripping)
+        "توصيل", "استلام", "دليفري", "ديليفري", "مطبخ", "فرع", "عنوان", "شارع", "عماره",
+        "اليوم", "بكره", "بكرا", "غدا", "الساعه", "ساعه", "الصبح", "الظهر", "العصر", "المساء",
+        "بليل", "مساء", "صباحا", "مساءا", "الخميس", "الجمعه", "السبت", "الاحد", "الاثنين",
+        "الثلاثاء", "الاربعاء",
+        # English order fillers
+        "i", "want", "would", "like", "please", "give", "me", "get", "order", "delivery",
+        "pickup", "to", "for", "a", "an", "the", "kg", "box", "tray", "of", "with", "tomorrow",
+        "today",
+    }
+)
+
+_PACKAGING_WORDS: frozenset[str] = frozenset(
+    {
+        "كيلو", "كيلوغرام", "كغ", "صينيه", "صواني", "بوكس", "علبه", "علب", "قطعه", "قطع",
+        "حبه", "حبات", "دسته", "صحن", "شخص", "نفر", "اشخاص", "فاخر", "فاخره",
+    }
+)
+
+_PHONETIC_TRANS = str.maketrans(
+    {
+        "ك": "ق",
+        "غ": "ق",
+        "ط": "ت",
+        "ص": "س",
+        "ث": "س",
+        "ض": "د",
+        "ذ": "د",
+        "ظ": "د",
+        "ه": "ح",
+    }
+)
+
+
+class FuzzyMenuCandidate(BaseModel):
+    """One deterministic fuzzy-matched menu candidate with component scores."""
+
+    item_id: str
+    name_ar: str
+    price_jod: Decimal
+    score: float
+    matched_tokens: list[str]
+    token_score: float
+    ngram_score: float
+
+
+class FuzzyMenuMatchResult(BaseModel):
+    """Result of deterministic Arabic fuzzy menu similarity matching."""
+
+    mode: Literal["direct", "single_suggestion", "disambiguation", "none"]
+    candidates: list[FuzzyMenuCandidate] = Field(default_factory=list)
+    cleaned_query: str = ""
+
+
+class PendingItemConfirmation(BaseModel):
+    """Tenant-scoped two-turn 'Did you mean...?' confirmation state with TTL."""
+
+    thread_id: str
+    tenant_id: str | None = None
+    heard_text: str
+    candidates: list[FuzzyMenuCandidate]
+    preserved_quantity: float | int | None = None
+    preserved_unit: str | None = None
+    preserved_fulfillment: str | None = None
+    preserved_zone_code: str | None = None
+    preserved_time_text: str | None = None
+    created_at_epoch: float
+    ttl_seconds: int = 900
+
+
+def normalize_arabic_for_matching(text: str) -> str:
+    """Multi-layer Arabic normalizer unifying Egyptian, Levantine, and MSA spellings."""
+    if not text:
+        return ""
+    cleaned = text.translate(ARABIC_DIGITS).strip().lower()
+    cleaned = _MATCH_DIACRITICS_RE.sub("", cleaned)
+    cleaned = _MATCH_PUNCT_RE.sub(" ", cleaned)
+    cleaned = (
+        cleaned.replace("أ", "ا")
+        .replace("إ", "ا")
+        .replace("آ", "ا")
+        .replace("ٱ", "ا")
+        .replace("ة", "ه")
+        .replace("ى", "ي")
+        .replace("ئ", "ي")
+        .replace("ؤ", "و")
+    )
+    # Collapse accidental character elongations (كناااافة -> كنافه)
+    cleaned = re.sub(r"(.)\1{2,}", r"\1", cleaned)
+    cleaned = re.sub(r"[^\w\u0600-\u06ff\s]+", " ", cleaned, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def strip_arabic_prefixes(token: str) -> str:
+    """Strip common definite/conjunction prefixes from tokens of length >= 4."""
+    if len(token) < 4:
+        return token
+    for pref in _MATCH_PREFIXES:
+        if token.startswith(pref) and len(token) - len(pref) >= 3:
+            return token[len(pref) :]
+    return token
+
+
+def _item_content_tokens(name_ar: str) -> list[str]:
+    norm = normalize_arabic_for_matching(name_ar)
+    out: list[str] = []
+    for tok in norm.split():
+        if not tok or tok.isdigit():
+            continue
+        stem = strip_arabic_prefixes(tok)
+        if tok in _PACKAGING_WORDS or stem in _PACKAGING_WORDS or len(stem) < 2:
+            continue
+        out.append(tok)
+    return out
+
+
+def extract_query_content_tokens(
+    text: str,
+    *,
+    extra_stop_tokens: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Strip colloquial order verbs, quantities, units, and filler words."""
+    norm = normalize_arabic_for_matching(text)
+    if not norm:
+        return []
+    stop_all = _FUZZY_STOP_WORDS | extra_stop_tokens
+    out: list[str] = []
+    for tok in norm.split():
+        if not tok or tok.isdigit() or re.fullmatch(r"\d+", tok):
+            continue
+        stem = strip_arabic_prefixes(tok)
+        if tok in stop_all or stem in stop_all:
+            continue
+        if len(stem) < 2:
+            continue
+        out.append(tok)
+    return out
+
+
+def _levenshtein_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def _char_token_similarity(a: str, b: str) -> float:
+    """Blend difflib SequenceMatcher ratio with normalized Levenshtein similarity."""
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    from difflib import SequenceMatcher
+
+    seq = SequenceMatcher(None, a, b).ratio()
+    max_len = max(len(a), len(b))
+    lev = 1.0 - (_levenshtein_distance(a, b) / max_len)
+    return 0.5 * (seq + lev)
+
+
+def _trigram_dice(a: str, b: str) -> float:
+    if len(a) < 3 or len(b) < 3:
+        return 0.0
+    tri_a = {a[i : i + 3] for i in range(len(a) - 2)}
+    tri_b = {b[i : i + 3] for i in range(len(b) - 2)}
+    if not tri_a or not tri_b:
+        return 0.0
+    return (2.0 * len(tri_a & tri_b)) / (len(tri_a) + len(tri_b))
+
+
+def arabic_phonetic_skeleton(token: str) -> str:
+    """Collapse common Arabic STT consonant confusions and internal long vowels."""
+    if not token:
+        return ""
+    s = token.translate(_PHONETIC_TRANS)
+    if len(s) >= 4:
+        # Preserve first & last character, drop internal long vowels ا/و/ي
+        mid = re.sub(r"[اوي]", "", s[1:-1])
+        s = s[0] + mid + s[-1]
+    return s

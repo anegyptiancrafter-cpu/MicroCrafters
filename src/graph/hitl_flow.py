@@ -834,6 +834,10 @@ async def run_execute_approved_writes(
         )
         # Terminal hard blocker: close the claim, clear active draft, and save short-TTL rejected draft.
         nodes.ledger.close_claimed_hitl(card.run_id, "blocked:dry_run")
+        with contextlib.suppress(Exception):
+            from src.engine.fuzzy_confirm import clear_pending_confirmation
+
+            clear_pending_confirmation(nodes.ledger, card.thread_id)
         if card.lines:
             with contextlib.suppress(Exception):
                 expires_at = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
@@ -1068,7 +1072,10 @@ async def run_execute_approved_writes(
     audit_hashes.append(rec.entry_hash)
 
     with contextlib.suppress(Exception):
+        from src.engine.fuzzy_confirm import clear_pending_confirmation
+
         nodes.ledger.delete_runtime_kv(f"last_rejected_draft:{card.thread_id}")
+        clear_pending_confirmation(nodes.ledger, card.thread_id)
 
     return {
         "pricing": final_pricing.model_dump(),
@@ -1102,6 +1109,10 @@ async def run_handle_rejected(nodes: MicroCraftNodes, state: MicroCraftState) ->
     card = OwnerApprovalCard.model_validate(state["approval_card"])
     decision = OwnerDecision.model_validate(state["owner_decision"])
     nodes.ledger.mark_hitl_decision(card.run_id, decision.model_dump())
+    with contextlib.suppress(Exception):
+        from src.engine.fuzzy_confirm import clear_pending_confirmation
+
+        clear_pending_confirmation(nodes.ledger, card.thread_id)
 
     dispatches = list(state.get("whatsapp_dispatches") or [])
     audit_hashes = list(state.get("audit_hashes") or [])

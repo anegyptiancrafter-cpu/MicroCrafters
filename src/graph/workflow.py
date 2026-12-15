@@ -375,6 +375,10 @@ class MicroCraftWorkflowEngine:
         """
         await self._purge_checkpoints_unlocked(thread_id)
         self.nodes.ledger.expire_thread_pending_cards(thread_id, reason="reset")
+        with contextlib.suppress(Exception):
+            from src.engine.fuzzy_confirm import clear_pending_confirmation
+
+            clear_pending_confirmation(self.nodes.ledger, thread_id)
         if raw_sender_id:
             with contextlib.suppress(Exception):
                 self.nodes.ledger.delete_runtime_kv(f"tg_pending_edit:{raw_sender_id}")

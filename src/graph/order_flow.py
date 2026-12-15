@@ -693,6 +693,163 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             }
 
         prior_state = None if prior_draft.is_active() else state.get("pending_clarification_state")
+
+        # Two-turn deterministic fuzzy item confirmation state machine (0 extra LLM calls)
+        from src.engine.fuzzy_confirm import (
+            build_pending_confirmation,
+            classify_confirmation_reply,
+            clear_pending_confirmation,
+            load_pending_confirmation,
+            merge_pending_slots,
+            reconstruct_confirmed_order_text,
+            render_fuzzy_confirmation_prompt,
+            render_fuzzy_rejection_reply,
+            save_pending_confirmation,
+        )
+        from src.engine.menu_matcher import normalize_arabic_for_matching
+        from src.engine.scheduler import extract_date_from_text, extract_time_from_text
+
+        confirmed_fuzzy_name: str | None = None
+        confirmed_merged_slots: dict[str, Any] | None = None
+        active_pending_confirm = load_pending_confirmation(nodes.ledger, thread_id)
+        if active_pending_confirm is not None:
+            confirm_cls = classify_confirmation_reply(raw_text, active_pending_confirm, matcher)
+            if confirm_cls.action in {"select_1", "select_2", "confirm"}:
+                pick_idx = 1 if confirm_cls.action == "select_2" else 0
+                chosen_cand = active_pending_confirm.candidates[pick_idx]
+                clear_pending_confirmation(nodes.ledger, thread_id)
+                merged_slots = merge_pending_slots(
+                    active_pending_confirm, confirm_cls.remainder_text, matcher
+                )
+                confirmed_fuzzy_name = chosen_cand.name_ar
+                confirmed_merged_slots = merged_slots
+                raw_text = reconstruct_confirmed_order_text(
+                    chosen_cand.name_ar, merged_slots, matcher
+                )
+                trace_events.append(
+                    {
+                        "step": "fuzzy_confirm_resolved",
+                        "resolution": confirm_cls.action,
+                        "compound": bool(confirm_cls.remainder_text),
+                        "item_id": chosen_cand.item_id,
+                    }
+                )
+            elif confirm_cls.action == "reject":
+                clear_pending_confirmation(nodes.ledger, thread_id)
+                rej_reply = render_fuzzy_rejection_reply()
+                dispatches = await nodes._maybe_send_whatsapp_reply(state, rej_reply)
+                rec = nodes.ledger.append(
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    event_type="fuzzy_menu_confirmation_rejected",
+                    actor="menu_matcher",
+                    payload={"heard_text": active_pending_confirm.heard_text[:120]},
+                )
+                audit_hashes.append(rec.entry_hash)
+                return {
+                    "active_plan_id": plan_id,
+                    "execution_path": "ORDER_SLOT_FILL",
+                    "clarification_needed": True,
+                    "order_draft": nodes._emit_draft_update(
+                        state,
+                        prior_draft,
+                        {
+                            "awaiting_slot": "item",
+                            "last_bot_reply": rej_reply,
+                            "last_bot_reply_hash": compute_reply_hash(rej_reply),
+                        },
+                    ),
+                    "customer_reply": rej_reply,
+                    "whatsapp_dispatches": dispatches,
+                    "audit_hashes": audit_hashes,
+                    "chat_history": [{"role": "assistant", "text": rej_reply}],
+                    "trace_events": [*trace_events, {"step": "fuzzy_confirm_rejected"}],
+                }
+            else:
+                # Escape hatch: clear pending state immediately so customer is never trapped
+                clear_pending_confirmation(nodes.ledger, thread_id)
+                if confirm_cls.remainder_text:
+                    raw_text = confirm_cls.remainder_text
+                trace_events.append({"step": "fuzzy_confirm_escaped"})
+
+        # Trigger deterministic fuzzy similarity BEFORE LLM extraction when exact catalog lookup misses
+        if (
+            confirmed_fuzzy_name is None
+            and not prior_draft.is_active()
+            and route_res.intent not in {"repeat_last_order", "edit_existing_order", "cancel_order", "complaint"}
+            and not raw_text.strip().startswith("/")
+            and not is_frustration_or_insult(raw_text)
+            and not matcher.is_ambiguous_item_query(raw_text)
+        ):
+            det_probe = extractor._deterministic_extract(
+                raw_text=raw_text,
+                is_repeat_hint=False,
+                is_edit_hint=False,
+                injection_detected=False,
+                discount_ignored=False,
+                order_draft=prior_draft.model_dump(),
+            )
+            det_matched, _ = matcher.match_items(det_probe.items)
+            if not det_matched and not det_probe.ambiguous_item_query:
+                fuzzy_res = matcher.match_menu_fuzzy(raw_text)
+                if fuzzy_res.mode in {"single_suggestion", "disambiguation"} and fuzzy_res.candidates:
+                    pending_obj = build_pending_confirmation(
+                        thread_id=thread_id,
+                        heard_text=raw_text,
+                        result=fuzzy_res,
+                        matcher=matcher,
+                    )
+                    save_pending_confirmation(nodes.ledger, pending_obj)
+                    voice_already_echoed = (
+                        state.get("channel") == "telegram" and state.get("message_kind") == "audio"
+                    )
+                    fuzzy_reply = render_fuzzy_confirmation_prompt(
+                        pending_obj,
+                        voice_already_echoed=voice_already_echoed,
+                    )
+                    dispatches = await nodes._maybe_send_whatsapp_reply(state, fuzzy_reply)
+                    rec = nodes.ledger.append(
+                        thread_id=thread_id,
+                        run_id=run_id,
+                        event_type="fuzzy_menu_confirmation_asked",
+                        actor="menu_matcher",
+                        payload={
+                            "mode": fuzzy_res.mode,
+                            "candidates": [
+                                {"item_id": c.item_id, "score": c.score}
+                                for c in pending_obj.candidates
+                            ],
+                        },
+                    )
+                    audit_hashes.append(rec.entry_hash)
+                    return {
+                        "active_plan_id": plan_id,
+                        "execution_path": "ORDER_SLOT_FILL",
+                        "clarification_needed": True,
+                        "order_draft": nodes._emit_draft_update(
+                            state,
+                            prior_draft,
+                            {
+                                "awaiting_slot": "item",
+                                "last_bot_reply": fuzzy_reply,
+                                "last_bot_reply_hash": compute_reply_hash(fuzzy_reply),
+                            },
+                        ),
+                        "customer_reply": fuzzy_reply,
+                        "whatsapp_dispatches": dispatches,
+                        "audit_hashes": audit_hashes,
+                        "chat_history": [{"role": "assistant", "text": fuzzy_reply}],
+                        "trace_events": [
+                            *trace_events,
+                            {
+                                "step": "fuzzy_confirm_prompted",
+                                "mode": fuzzy_res.mode,
+                                "top_item_id": pending_obj.candidates[0].item_id,
+                                "top_score": pending_obj.candidates[0].score,
+                            },
+                        ],
+                    }
+
         audio_bytes, audio_mime = nodes._turn_audio(state)
         try:
             extraction = await asyncio.wait_for(
@@ -702,8 +859,8 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                     is_repeat_hint=(route_res.intent == "repeat_last_order"),
                     is_edit_hint=(route_res.intent == "edit_existing_order"),
                     prior_missing_state=prior_state,
-                    audio_bytes=audio_bytes,
-                    audio_mime=audio_mime,
+                    audio_bytes=audio_bytes if confirmed_fuzzy_name is None else None,
+                    audio_mime=audio_mime if confirmed_fuzzy_name is None else None,
                     order_draft=prior_draft.model_dump(),
                     chat_history=chat_history,
                     reference_now=nodes.scheduler.current_time(),
@@ -727,6 +884,68 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                 discount_ignored=False,
                 order_draft=prior_draft.model_dump(),
             )
+
+        # Guarantee confirmed fuzzy candidate & merged Turn-1 + Turn-2 slots survive extraction intact
+        if confirmed_fuzzy_name and confirmed_merged_slots is not None:
+            m_qty = confirmed_merged_slots.get("quantity")
+            m_unit = confirmed_merged_slots.get("unit")
+            m_fulf = confirmed_merged_slots.get("fulfillment")
+            m_zone = confirmed_merged_slots.get("zone_code")
+            m_time = confirmed_merged_slots.get("time_text")
+
+            matched_now, _ = matcher.match_items(extraction.items)
+            if not matched_now:
+                qty_val = float(m_qty if m_qty is not None else 1)
+                extraction = extraction.model_copy(
+                    update={
+                        "items": [
+                            ExtractedItem(
+                                raw_name=confirmed_fuzzy_name,
+                                quantity=qty_val,
+                                unit=m_unit,
+                            )
+                        ]
+                    }
+                )
+            elif m_qty is not None:
+                first_it = extraction.items[0]
+                if first_it.quantity != float(m_qty) or (m_unit and not first_it.unit):
+                    extraction = extraction.model_copy(
+                        update={
+                            "items": [
+                                first_it.model_copy(
+                                    update={
+                                        "quantity": float(m_qty),
+                                        "unit": first_it.unit or m_unit,
+                                    }
+                                ),
+                                *extraction.items[1:],
+                            ]
+                        }
+                    )
+            ext_updates: dict[str, Any] = {}
+            if m_fulf == "pickup":
+                # Invariant: pickup clears any stale delivery zone so fee is strictly 0.00
+                ext_updates["delivery_mode"] = "pickup"
+                ext_updates["delivery_zone_raw"] = None
+            elif m_fulf == "delivery" or m_zone:
+                ext_updates["delivery_mode"] = "delivery"
+                if m_zone:
+                    z_obj = next((z for z in matcher.zones if z.zone_id == m_zone), None)
+                    if z_obj is not None:
+                        ext_updates["delivery_zone_raw"] = z_obj.name_ar
+            if m_time:
+                t_norm = normalize_arabic_for_matching(m_time)
+                if not extraction.requested_date_raw:
+                    d_hit = extract_date_from_text(t_norm, m_time)
+                    if d_hit:
+                        ext_updates["requested_date_raw"] = d_hit
+                if not extraction.requested_time_raw:
+                    tm_hit = extract_time_from_text(t_norm, m_time)
+                    if tm_hit:
+                        ext_updates["requested_time_raw"] = tm_hit
+            if ext_updates:
+                extraction = extraction.model_copy(update=ext_updates)
 
         # 1. Repeat / Edit existing order hydration
         existing_order: dict[str, Any] | None = None
@@ -917,6 +1136,55 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
 
         # Off-menu item when no confirmed items exist yet
         if true_unmatched and not turn_matched and not prior_draft.items and not ambig_query:
+            fuzzy_fallback = matcher.match_menu_fuzzy(" ".join(true_unmatched))
+            if fuzzy_fallback.mode == "none":
+                fuzzy_fallback = matcher.match_menu_fuzzy(raw_text)
+            if fuzzy_fallback.mode in {"single_suggestion", "disambiguation"} and fuzzy_fallback.candidates:
+                pending_obj = build_pending_confirmation(
+                    thread_id=thread_id,
+                    heard_text=raw_text,
+                    result=fuzzy_fallback,
+                    matcher=matcher,
+                )
+                save_pending_confirmation(nodes.ledger, pending_obj)
+                voice_already_echoed = (
+                    state.get("channel") == "telegram" and state.get("message_kind") == "audio"
+                )
+                fuzzy_reply = render_fuzzy_confirmation_prompt(
+                    pending_obj,
+                    voice_already_echoed=voice_already_echoed,
+                )
+                dispatches = await nodes._maybe_send_whatsapp_reply(state, fuzzy_reply)
+                return {
+                    "active_plan_id": plan_id,
+                    "extraction_result": extraction.model_dump(),
+                    "pending_clarification_state": None,
+                    "order_draft": nodes._emit_draft_update(
+                        state,
+                        prior_draft,
+                        {
+                            "awaiting_slot": "item",
+                            "last_bot_reply": fuzzy_reply,
+                            "last_bot_reply_hash": compute_reply_hash(fuzzy_reply),
+                        },
+                    ),
+                    "matched_lines": [],
+                    "unmatched_queries": true_unmatched,
+                    "clarification_needed": True,
+                    "execution_path": "ORDER_SLOT_FILL",
+                    "customer_reply": fuzzy_reply,
+                    "whatsapp_dispatches": dispatches,
+                    "audit_hashes": audit_hashes,
+                    "chat_history": [{"role": "assistant", "text": fuzzy_reply}],
+                    "trace_events": [
+                        *trace_events,
+                        {
+                            "step": "fuzzy_confirm_post_extract",
+                            "mode": fuzzy_fallback.mode,
+                            "top_item_id": pending_obj.candidates[0].item_id,
+                        },
+                    ],
+                }
             unmatched_lbl = ", ".join(true_unmatched) if lang == "en" else "، ".join(true_unmatched)
             q_item = render_slot_question(
                 "item",

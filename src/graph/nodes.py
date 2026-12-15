@@ -642,6 +642,48 @@ class MicroCraftNodes:
         text = state.get("raw_input_text", "")
         draft_ctx = self._draft_context(state)
         route_res = self.intent_router.route(text, draft_ctx)
+        # Pending two-turn fuzzy item confirmation takes priority before generic fallback/LLM
+        from src.engine.fuzzy_confirm import (
+            classify_confirmation_reply,
+            clear_pending_confirmation,
+            load_pending_confirmation,
+        )
+
+        pending_confirm = load_pending_confirmation(self.ledger, state["thread_id"])
+        if pending_confirm is not None:
+            confirm_cls = classify_confirmation_reply(text, pending_confirm, self.menu_matcher)
+            if confirm_cls.action == "escape":
+                clear_pending_confirmation(self.ledger, state["thread_id"])
+                if self.menu_matcher.is_menu_browse_request(text):
+                    route_res = route_res.model_copy(
+                        update={
+                            "intent": "faq_inquiry",
+                            "route": "FAST_INQUIRY",
+                            "reasons": [*route_res.reasons, "pending_confirm_menu_escape"],
+                        }
+                    )
+            elif route_res.route not in {"OWNER_OPS", "OWNER_ESCALATE"}:
+                route_res = route_res.model_copy(
+                    update={
+                        "intent": "new_order",
+                        "route": "ORDER_FLOW",
+                        "reasons": [*route_res.reasons, "pending_item_confirmation"],
+                    }
+                )
+        elif (
+            route_res.route == "CHITCHAT_REPLY"
+            and "greeting_or_thanks" not in route_res.reasons
+            and "out_of_scope_topic" not in route_res.reasons
+        ):
+            fuzzy_probe = self.menu_matcher.match_menu_fuzzy(text)
+            if fuzzy_probe.mode in {"single_suggestion", "disambiguation"}:
+                route_res = route_res.model_copy(
+                    update={
+                        "intent": "new_order",
+                        "route": "ORDER_FLOW",
+                        "reasons": [*route_res.reasons, f"fuzzy_menu_{fuzzy_probe.mode}"],
+                    }
+                )
         is_owner = bool(state.get("is_owner")) or (
             state.get("customer_phone") == self.settings.owner_whatsapp_number
         )
