@@ -108,6 +108,11 @@ export const api = {
     }),
   orders: () => request<Order[]>('/api/dashboard/orders'),
   telegramLink: () => request<{ code: string; bot_username: string | null; url: string | null }>('/api/dashboard/telegram-link'),
+  telegramOwnerLink: () =>
+    request<{ code: string; deep_link_command: string; bot_username: string | null; url: string | null; expires_in_seconds: number }>(
+      '/api/dashboard/telegram-owner-link',
+      { method: 'POST' },
+    ),
   completeOrder: (id: string) =>
     request<Order>(`/api/dashboard/orders/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
   invoicePdf: async (id: string): Promise<Blob> => {

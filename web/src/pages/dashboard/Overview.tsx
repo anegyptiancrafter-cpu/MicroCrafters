@@ -41,6 +41,70 @@ function TelegramLinkCard() {
   );
 }
 
+function TelegramOwnerLinkCard() {
+  const { t } = useLocale();
+  const [url, setUrl] = useState<string | null>(null);
+  const [cmd, setCmd] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState(false);
+  const generate = async () => {
+    setLoading(true);
+    setError(false);
+    try {
+      const res = await api.telegramOwnerLink();
+      setUrl(res.url);
+      setCmd(res.deep_link_command);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  };
+  const copy = async () => {
+    const val = url ?? cmd;
+    if (!val) return;
+    try { await navigator.clipboard.writeText(val); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* clipboard unavailable */ }
+  };
+  return (
+    <Card>
+      <CardHeader title={t('tg.owner.title')} />
+      <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm text-body">{t('tg.owner.hint')}</p>
+          {(url || cmd) && (
+            <>
+              <p dir="ltr" className="mt-2 truncate rounded-lg bg-cream px-3 py-2 text-sm text-ink">{url ?? cmd}</p>
+              <p className="mt-1 text-xs text-muted">{t('tg.owner.expires')}</p>
+            </>
+          )}
+          {error && <p className="mt-2 text-xs text-bad">{t('tg.owner.err')}</p>}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void generate()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink hover:bg-cream disabled:opacity-60"
+          >
+            {loading ? t('tg.owner.loading') : t('tg.owner.generate')}
+          </button>
+          {(url || cmd) && (
+            <button type="button" onClick={() => void copy()} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink hover:bg-cream">
+              <Copy size={15} />{copied ? t('tg.copied') : t('tg.copy')}
+            </button>
+          )}
+          {url && (
+            <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-espresso px-3.5 py-2 text-sm font-medium text-cream transition-colors hover:bg-espresso-3">
+              <Send size={15} />{t('tg.open')}
+            </a>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export default function Overview() {
   const { t, locale } = useLocale();
   const { user } = useAuth();
@@ -64,7 +128,10 @@ export default function Overview() {
         <p className="mt-1 text-body">{pending.length > 0 ? `${t('ov.pending1')} ${num(pending.length, locale)} ${t('ov.pending2')}` : t('ov.clear')}</p>
       </div>
 
-      <TelegramLinkCard />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <TelegramLinkCard />
+        <TelegramOwnerLinkCard />
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard tone={pending.length ? 'brand' : 'neutral'} icon={<ClipboardCheck size={18} />} label={t('kpi.pending')} value={num(pending.length, locale)} hint={t('kpi.pending.h')} />

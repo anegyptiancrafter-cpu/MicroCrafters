@@ -28,6 +28,24 @@
 
 1. Create a Google Cloud Service Account and download the JSON key file **outside the repo** (or in `.env`-pointed non-git path).
 2. Share the target Google Sheet and Google Calendar (`OWNER_CALENDAR_ID`) with the Service Account email.
+
+---
+
+## 4. Free 5-Minute External Cron (`cron-job.org`) for Vercel Hobby
+
+Vercel Hobby only runs built-in Cron jobs once per day (`30 5 * * *` in `vercel.json`). To keep 10-minute HITL approval reminders, TTL expiry sweeps, and deposit follow-ups responsive at $0 cost:
+
+1. Create a free job on [cron-job.org](https://cron-job.org).
+2. **URL:** `https://<your-app>.vercel.app/api/cron/tick`
+3. **Method:** `GET` (matches `@application.get("/api/cron/tick")` in `src/api/main.py`)
+4. **Header:** `Authorization: Bearer <CRON_SECRET>`
+5. **Schedule:** Every 5 minutes (`*/5 * * * *`)
+
+---
+
+## 5. Optional Google Calendar Sync
+
+Set `GOOGLE_CALENDAR_ID` plus either `GOOGLE_CALENDAR_CREDENTIALS_JSON` (raw Service Account JSON string, recommended for Vercel/Docker) or `GOOGLE_SERVICE_ACCOUNT_JSON` (file path). Local SQLite/Postgres stays the primary source of truth, so Calendar API errors never block order approval.
 3. Configure `.env`:
    ```env
    GOOGLE_SERVICE_ACCOUNT_JSON=/secure/path/service-account.json

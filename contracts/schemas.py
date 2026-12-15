@@ -308,6 +308,9 @@ class DeliveryZone(BaseModel):
     available: bool = True
     estimated_minutes: int = Field(default=45, ge=0)
     aliases: list[str] = Field(default_factory=list)
+    center: list[float] | None = None
+    radius_km: float | None = Field(default=None, gt=0.0)
+    polygon: list[list[float]] | None = None
 
 
 class MatchedOrderLine(BaseModel):

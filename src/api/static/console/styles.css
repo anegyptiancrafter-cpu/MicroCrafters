@@ -1042,12 +1042,6 @@ code {
   line-height: 1.45;
 }
 
-.banner-allergy {
-  background: var(--err-bg);
-  color: #fca5a5;
-  border: 1px solid var(--err-border);
-}
-
 .banner-security {
   background: var(--warn-bg);
   color: #fcd34d;

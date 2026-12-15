@@ -44,8 +44,11 @@ python scripts/set_webhook.py https://<your-app>.vercel.app/webhook/telegram
 
 ## 5) المهام المجدولة
 الـ scheduler الداخلي (ملخص الصباح، متابعة العربون، المخزون المنخفض) لا يعمل كعملية دائمة على Vercel،
-فيستدعيه Vercel Cron على `/api/cron/tick` (معرّف في `vercel.json`). خطة Hobby تسمح بمرة واحدة يوميًا؛
-لتكرار أكبر استخدم خطة Pro أو أي خدمة cron خارجية ترسل `Authorization: Bearer $CRON_SECRET`.
+فيستدعيه Vercel Cron على `/api/cron/tick` (معرّف في `vercel.json`). خطة Hobby تسمح بمرة واحدة يوميًا فقط (`30 5 * * *`) — أي أن تذكيرات الموافقات وانتهاء مهلة البطاقات (HITL reminders/expiry) ومتابعة العربون لن تعمل كل دقائق إلا على خطة Pro أو عبر cron خارجي مجاني مثل **cron-job.org**:
+- **URL:** `https://<your-app>.vercel.app/api/cron/tick`
+- **Method:** `GET`
+- **Header:** `Authorization: Bearer <CRON_SECRET>`
+- **Schedule:** كل 5 دقائق (`*/5 * * * *`)
 
 ## 6) حدود يجب معرفتها
 - الحد الأقصى لتنفيذ الدالة 60 ثانية؛ ردود الـ LLM البطيئة قد تقترب منه.

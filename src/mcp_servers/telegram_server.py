@@ -630,6 +630,11 @@ class TelegramBackend:
         self, req: SendTelegramDocumentRequest
     ) -> SendTelegramMessageResponse:
         doc_path = Path(req.document_path)
+        mime_type = (
+            "text/calendar; charset=utf-8"
+            if req.filename.lower().endswith(".ics")
+            else "application/pdf"
+        )
         if self._has_token():
             if not doc_path.exists():
                 raise FileNotFoundError(f"Document not found: {doc_path}")
@@ -642,7 +647,7 @@ class TelegramBackend:
                         "caption": req.caption[:1024],
                         "parse_mode": "HTML",
                     },
-                    files={"document": (req.filename, doc_bytes, "application/pdf")},
+                    files={"document": (req.filename, doc_bytes, mime_type)},
                     timeout_sec=20.0,
                 )
                 msg_id = str((res or {}).get("message_id") or uuid.uuid4().hex[:12])

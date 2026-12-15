@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hmac
 import json
 import logging
@@ -190,6 +191,9 @@ def create_app(
     @application.middleware("http")
     async def no_store_api_cache_middleware(request: Request, call_next):
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         if request.url.path.startswith("/api/") or request.url.path == "/health":
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
             response.headers["Pragma"] = "no-cache"
@@ -526,9 +530,26 @@ def create_app(
         reminder_res = await run_approval_reminder_sweep(request.app.state.engine, settings)
         return {**sched_res, "approval_reminders": reminder_res}
 
+    async def _read_limited_body(request: Request, max_bytes: int, detail: str) -> bytes:
+        content_length = request.headers.get("content-length")
+        if content_length:
+            with contextlib.suppress(ValueError):
+                if int(content_length) > max_bytes:
+                    raise HTTPException(status_code=413, detail=detail)
+        chunks: list[bytes] = []
+        total_read = 0
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                raise HTTPException(status_code=413, detail=detail)
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     @application.post("/api/scheduler/tick")
     async def scheduler_tick(request: Request) -> dict[str, Any]:
-        return await request.app.state.scheduler.run_tick()
+        sched_res = await request.app.state.scheduler.run_tick()
+        reminder_res = await run_approval_reminder_sweep(request.app.state.engine, settings)
+        return {**sched_res, "approval_reminders": reminder_res}
 
     @application.get("/api/catalog")
     async def get_catalog(request: Request) -> list[dict[str, Any]]:
@@ -575,16 +596,13 @@ def create_app(
         from src.mcp_servers.invoice_server import load_invoice_pdf
 
         stored = load_invoice_pdf(settings, safe_name[: -len(".pdf")])
-        if stored is not None:
-            return Response(  # type: ignore[return-value]
-                content=stored,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
-            )
-        pdf_path = settings.invoice_dir_path / safe_name
-        if not pdf_path.exists():
+        if stored is None:
             raise HTTPException(status_code=404, detail="Invoice PDF not found")
-        return FileResponse(path=str(pdf_path), media_type="application/pdf", filename=safe_name)
+        return Response(  # type: ignore[return-value]
+            content=stored,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+        )
 
     @application.post("/webhook/telegram")
     async def telegram_webhook(request: Request) -> dict[str, Any]:
@@ -593,22 +611,9 @@ def create_app(
         if not expected_secret or not hmac.compare_digest(provided_secret, expected_secret):
             raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret token")
 
-        max_webhook_bytes = 1_048_576  # 1 MiB cap to guard memory against oversized bodies
-        content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                if int(content_length) > max_webhook_bytes:
-                    raise HTTPException(status_code=413, detail="Telegram webhook payload too large")
-            except ValueError:
-                pass
-        chunks: list[bytes] = []
-        total_read = 0
-        async for chunk in request.stream():
-            total_read += len(chunk)
-            if total_read > max_webhook_bytes:
-                raise HTTPException(status_code=413, detail="Telegram webhook payload too large")
-            chunks.append(chunk)
-        raw_body = b"".join(chunks)
+        raw_body = await _read_limited_body(
+            request, 1_048_576, "Telegram webhook payload too large"
+        )
         try:
             update = json.loads(raw_body.decode("utf-8"))
         except Exception as exc:
@@ -635,7 +640,9 @@ def create_app(
 
     @application.post("/webhook/whatsapp")
     async def whatsapp_webhook(request: Request) -> dict[str, Any]:
-        raw_body = await request.body()
+        raw_body = await _read_limited_body(
+            request, 1_048_576, "WhatsApp webhook payload too large"
+        )
         app_secret = (settings.whatsapp_app_secret or "").strip()
         if not app_secret:
             if is_production:

@@ -64,6 +64,7 @@ def register_redacted_secrets(settings: Settings) -> None:
         settings.cron_secret,
         settings.dashboard_jwt_secret,
         settings.langfuse_secret_key,
+        settings.google_calendar_credentials_json,
     ]
     for item in candidates:
         cleaned = (item or "").strip()

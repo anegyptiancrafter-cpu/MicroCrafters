@@ -83,7 +83,9 @@ class AuditLedger:
                 CREATE TABLE IF NOT EXISTS whatsapp_inbound_dedup (
                     wa_message_id TEXT PRIMARY KEY,
                     sender_phone TEXT NOT NULL,
-                    received_at TEXT NOT NULL
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    received_at TEXT NOT NULL,
+                    completed_at TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS telegram_update_dedup (
@@ -213,6 +215,16 @@ class AuditLedger:
             for col_name, statement in migrations:
                 if col_name not in cols:
                     conn.execute(statement)
+            wa_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(whatsapp_inbound_dedup)").fetchall()
+            }
+            if "status" not in wa_cols:
+                conn.execute(
+                    "ALTER TABLE whatsapp_inbound_dedup ADD COLUMN status TEXT NOT NULL DEFAULT 'done'"
+                )
+            if "completed_at" not in wa_cols:
+                conn.execute("ALTER TABLE whatsapp_inbound_dedup ADD COLUMN completed_at TEXT")
             conn.commit()
 
     @staticmethod
@@ -659,29 +671,71 @@ class AuditLedger:
             conn.commit()
             return cursor.rowcount == 1
 
-    def claim_whatsapp_message(self, wa_message_id: str, sender_phone: str) -> bool:
-        """Idempotently claim an inbound Meta WhatsApp message ID (wamid) to ignore retries."""
+    def claim_whatsapp_message(
+        self, wa_message_id: str, sender_phone: str, *, stale_after_seconds: float = 120.0
+    ) -> bool:
+        """Idempotently claim an inbound Meta WhatsApp message ID (wamid) with crash recovery.
+
+        Rows marked 'done' are strictly deduplicated. Rows marked 'error', or 'processing'
+        rows older than ``stale_after_seconds``, are reclaimed.
+        """
         if not wa_message_id:
             return True
-        now_iso = datetime.now(UTC).isoformat()
+        now_dt = datetime.now(UTC)
+        now_iso = now_dt.isoformat()
         with contextlib.closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE;")
             existing = conn.execute(
-                "SELECT wa_message_id FROM whatsapp_inbound_dedup WHERE wa_message_id = ?",
+                "SELECT status, received_at FROM whatsapp_inbound_dedup WHERE wa_message_id = ?",
                 (wa_message_id,),
             ).fetchone()
             if existing is not None:
+                status = str(existing["status"] or "")
+                if status == "done":
+                    conn.commit()
+                    return False
+                reclaim = status == "error"
+                if not reclaim and status == "processing":
+                    try:
+                        received_dt = datetime.fromisoformat(str(existing["received_at"]))
+                        if received_dt.tzinfo is None:
+                            received_dt = received_dt.replace(tzinfo=UTC)
+                        reclaim = (now_dt - received_dt).total_seconds() >= stale_after_seconds
+                    except (TypeError, ValueError):
+                        reclaim = True
+                if not reclaim:
+                    conn.commit()
+                    return False
+                conn.execute(
+                    """
+                    UPDATE whatsapp_inbound_dedup
+                    SET sender_phone = ?, status = 'processing', received_at = ?, completed_at = NULL
+                    WHERE wa_message_id = ?
+                    """,
+                    (sender_phone, now_iso, wa_message_id),
+                )
                 conn.commit()
-                return False
+                return True
             conn.execute(
                 """
-                INSERT INTO whatsapp_inbound_dedup (wa_message_id, sender_phone, received_at)
-                VALUES (?, ?, ?)
+                INSERT INTO whatsapp_inbound_dedup (wa_message_id, sender_phone, status, received_at)
+                VALUES (?, ?, 'processing', ?)
                 """,
                 (wa_message_id, sender_phone, now_iso),
             )
             conn.commit()
         return True
+
+    def complete_whatsapp_message(self, wa_message_id: str, status: str = "done") -> None:
+        if not wa_message_id:
+            return
+        now_iso = datetime.now(UTC).isoformat()
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute(
+                "UPDATE whatsapp_inbound_dedup SET status = ?, completed_at = ? WHERE wa_message_id = ?",
+                (status, now_iso, wa_message_id),
+            )
+            conn.commit()
 
     def claim_telegram_update(
         self, update_id: int, chat_hash: str, *, stale_after_seconds: float = 120.0

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "microcraft"
-version = "0.2.0"
-description = "MicroCraft (من الفويس إلى الطلبية) — WhatsApp voice-to-order AI agent for Jordanian home bakeries and kitchens"
+version = "0.3.0"
+description = "WASLA / MicroCraft — Telegram-primary (with optional WhatsApp) voice-to-order AI agent for Jordanian bakeries and sweet shops"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -51,6 +51,11 @@ ml = [
     "transformers>=4.45.0",
     "torch>=2.4.0",
     "faster-whisper>=1.0.3",
+]
+postgres = [
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+    "langgraph-checkpoint-postgres>=3.0.0",
 ]
 
 [tool.setuptools.packages.find]

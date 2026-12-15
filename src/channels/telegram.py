@@ -344,13 +344,28 @@ class TelegramAdapter:
                 registry=registry,
             )
 
-        # 7. Unsupported media types (photo, sticker, video, location, contact, document, etc.)
+        # 6b. Location pin -> deterministic delivery zone lookup (never log/persist raw GPS coords)
+        location = msg.get("location")
+        if isinstance(location, dict):
+            await self.backend.send_chat_action(chat_id, "typing")
+            return await self._handle_location(
+                msg_id=msg_id,
+                location=location,
+                chat_id=chat_id,
+                user_ref=user_ref,
+                thread_id=thread_id,
+                reply_to=reply_to,
+                ts=ts,
+                is_owner=is_owner,
+                registry=registry,
+            )
+
+        # 7. Unsupported media types (photo, sticker, video, contact, document, etc.)
         unsupported_keys = (
             "photo",
             "sticker",
             "video",
             "video_note",
-            "location",
             "contact",
             "document",
             "animation",
@@ -386,6 +401,81 @@ class TelegramAdapter:
         if reply_text:
             await self.send_text(chat_id, reply_text, thread_id=thread_id)
         return res
+
+    async def _handle_location(
+        self,
+        *,
+        msg_id: str,
+        location: dict[str, Any],
+        chat_id: str,
+        user_ref: str,
+        thread_id: str,
+        reply_to: str | None,
+        ts: str,
+        is_owner: bool,
+        registry: Any,
+    ) -> dict[str, Any]:
+        """Resolve a Telegram location pin deterministically to a delivery zone.
+
+        Privacy invariant: never log, pass into prompts, or persist raw GPS coordinates.
+        """
+        from src.engine.geo_zones import resolve_zone_from_coords
+
+        try:
+            lat = float(location["latitude"])
+            lng = float(location["longitude"])
+        except (KeyError, TypeError, ValueError):
+            await self.send_text(
+                chat_id,
+                "تعذّر قراءة الموقع. ممكن تبعته مرة ثانية أو تكتب اسم المنطقة؟",
+                thread_id=thread_id,
+            )
+            return {"status": "invalid_location", "thread_id": thread_id}
+
+        zones = await self.engine.nodes.gateway.read_delivery_zones()
+        match = resolve_zone_from_coords(lat, lng, zones)
+        if match is None or not match.available:
+            await self.send_text(
+                chat_id,
+                "للأسف هذا الموقع خارج نطاق مناطق التوصيل الحالية. بتقدر تختار استلام من المحل (طبربور) مجاناً، أو تكتب اسم منطقة قريبة مشمولة بالتوصيل.",
+                thread_id=thread_id,
+            )
+            return {
+                "status": "out_of_coverage",
+                "thread_id": thread_id,
+                "zone_code": match.zone_code if match else None,
+            }
+
+        fee_label = f"{match.delivery_fee_jod:g}"
+        confirm_msg = (
+            f"📍 تم تحديد منطقتك: {match.zone_name_ar} — رسوم التوصيل {fee_label} دينار"
+        )
+        await self.send_text(chat_id, confirm_msg, thread_id=thread_id)
+
+        inbound = InboundMessage(
+            channel="telegram",
+            user_ref=user_ref,
+            chat_id=chat_id,
+            message_id=msg_id,
+            kind="text",
+            text=f"موقعي للتوصيل: {match.zone_name_ar} ({match.zone_code})",
+            timestamp=ts,
+            reply_to=reply_to,
+            display_name="عميل تيليجرام",
+            is_private=True,
+            is_owner=is_owner,
+            thread_id=thread_id,
+        )
+        res = await handle_inbound(
+            inbound,
+            self.engine,
+            registry=registry,
+            resolved_zone_code=match.zone_code,
+        )
+        reply_text = str(res.get("customer_reply") or "").strip()
+        if reply_text:
+            await self.send_text(chat_id, reply_text, thread_id=thread_id)
+        return {**res, "zone_code": match.zone_code, "delivery_fee_jod": match.delivery_fee_jod}
 
     async def _handle_voice_or_audio(
         self,

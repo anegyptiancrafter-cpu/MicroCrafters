@@ -775,6 +775,20 @@ class OrderExecutor:
                     payload=d_doc,
                 )
 
+        # Effect 7 (non-blocking UX enhancement): one-tap .ics calendar invite for Telegram orders
+        if card.channel == "telegram" and slot_start:
+            await self._dispatch_order_ics_invites(
+                card=card,
+                order_id=order_id,
+                slot_start=slot_start,
+                slot_end=slot_end,
+                delivery_mode=delivery_mode,
+                final_pricing=final_pricing,
+                customer_chat_id=customer_chat_id,
+                gateway=gateway,
+                dispatches=dispatches,
+            )
+
         return {
             "order_id": order_id,
             "invoice_result": invoice_res,
@@ -783,6 +797,125 @@ class OrderExecutor:
             "customer_reply": reply,
             "dispatches": dispatches,
         }
+
+    async def _dispatch_order_ics_invites(
+        self,
+        *,
+        card: OwnerApprovalCard,
+        order_id: str,
+        slot_start: str,
+        slot_end: str | None,
+        delivery_mode: str,
+        final_pricing: PricingBreakdown,
+        customer_chat_id: str | None,
+        gateway: Any,
+        dispatches: list[dict[str, Any]],
+    ) -> None:
+        import logging
+
+        from src.channels.privacy import PseudonymService
+        from src.engine.ics_builder import build_order_ics
+        from src.observability.tracing import redact_secrets
+
+        log = logging.getLogger(__name__)
+        targets: list[tuple[str, str]] = []
+        if customer_chat_id:
+            targets.append((f"send_ics:{order_id}", customer_chat_id))
+        owner_chat_id = PseudonymService(self.ledger, self.settings).resolve_owner_telegram_chat_id()
+        if owner_chat_id and owner_chat_id != customer_chat_id:
+            targets.append((f"send_ics_owner:{order_id}", owner_chat_id))
+        if not targets:
+            return
+
+        pending_targets: list[tuple[str, str]] = []
+        for eff_key, chat_id in targets:
+            st = self.ledger.claim_effect(
+                run_id=card.run_id,
+                approval_id=card.approval_id,
+                effect_key=eff_key,
+                compensating_action="none_calendar_invite",
+            )
+            if st == "already_committed":
+                prev = self.ledger.get_effect(card.approval_id, eff_key)
+                if prev and prev.get("payload"):
+                    dispatches.append(prev["payload"])
+            elif st == "in_progress":
+                continue
+            else:
+                pending_targets.append((eff_key, chat_id))
+        if not pending_targets:
+            return
+
+        items_summary = "، ".join(
+            f"{ln.quantity:g} {ln.name_ar}" for ln in card.lines if getattr(ln, "name_ar", "")
+        )
+        ics_bytes = build_order_ics(
+            order_id=order_id,
+            slot_start=slot_start,
+            slot_end=slot_end,
+            delivery_mode=delivery_mode,
+            delivery_zone=card.delivery_zone,
+            items_summary=items_summary,
+            total_jod=float(final_pricing.total_jod),
+            bakery_name=self.settings.bakery_name_ar or "WASLA Bakery",
+            timezone_name=self.settings.timezone,
+        )
+        filename = f"order-{order_id}.ics"
+        caption = html.escape(f"📅 أضف موعد الطلب {order_id} إلى تقويمك (تذكير قبل ساعة)")
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix=f"ics-{order_id}-", suffix=".ics", delete=False
+            ) as tmp:
+                tmp.write(ics_bytes)
+                tmp_path = Path(tmp.name)
+            for eff_key, chat_id in pending_targets:
+                try:
+                    d_ics = await gateway.send_telegram_document(
+                        SendTelegramDocumentRequest(
+                            chat_id=chat_id,
+                            document_path=str(tmp_path),
+                            caption=caption,
+                            filename=filename,
+                            thread_id=card.thread_id,
+                        )
+                    )
+                    dispatches.append(d_ics)
+                    self.ledger.mark_effect_committed(
+                        approval_id=card.approval_id,
+                        effect_key=eff_key,
+                        external_id=str(d_ics.get("message_id", "")),
+                        payload=d_ics,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.ledger.mark_effect_failed(
+                        approval_id=card.approval_id,
+                        effect_key=eff_key,
+                        error_msg=redact_secrets(str(exc)),
+                    )
+                    log.warning(
+                        "Non-fatal .ics dispatch failed for %s (%s): %s",
+                        order_id,
+                        eff_key,
+                        redact_secrets(str(exc)),
+                    )
+        except Exception as exc:  # noqa: BLE001
+            for eff_key, _chat_id in pending_targets:
+                with contextlib.suppress(Exception):
+                    self.ledger.mark_effect_failed(
+                        approval_id=card.approval_id,
+                        effect_key=eff_key,
+                        error_msg=redact_secrets(str(exc)),
+                    )
+            log.warning(
+                "Non-fatal .ics creation failed for %s: %s",
+                order_id,
+                redact_secrets(str(exc)),
+            )
+        finally:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink()
 
     async def verify_committed_effects(
         self,

@@ -92,12 +92,30 @@ def validate_audio_bytes(data: bytes, filename: str = "voice.ogg") -> AudioValid
             is_silent=False,
         )
 
-    if ext in SUPPORTED_AUDIO_EXTENSIONS:
+    if len(data) >= 12 and data[4:8] == b"ftyp":
         return AudioValidationResult(
             valid=True,
-            format_detected=ext.lstrip("."),
+            format_detected="m4a",
             size_bytes=size_bytes,
             duration_sec=max(1.0, round(size_bytes / 6000.0, 2)),
+            is_silent=False,
+        )
+
+    if data[:4] == b"\x1a\x45\xdf\xa3":
+        return AudioValidationResult(
+            valid=True,
+            format_detected="webm",
+            size_bytes=size_bytes,
+            duration_sec=max(1.0, round(size_bytes / 6000.0, 2)),
+            is_silent=False,
+        )
+
+    if data[:5] == b"#!AMR":
+        return AudioValidationResult(
+            valid=True,
+            format_detected="amr",
+            size_bytes=size_bytes,
+            duration_sec=max(1.0, round(size_bytes / 2000.0, 2)),
             is_silent=False,
         )
 
@@ -105,7 +123,7 @@ def validate_audio_bytes(data: bytes, filename: str = "voice.ogg") -> AudioValid
         valid=False,
         format_detected=ext or "unknown",
         size_bytes=size_bytes,
-        error="Unsupported audio container format",
+        error="Unsupported or invalid audio container header",
     )
 
 

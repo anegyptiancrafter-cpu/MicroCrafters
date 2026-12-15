@@ -37,7 +37,7 @@ from src.llm.providers import (
     SandbaseLLM,
     ordered_clients,
 )
-from src.observability.tracing import record_generation_usage, traced_generation
+from src.observability.tracing import record_generation_usage, redact_secrets, traced_generation
 from src.system2.guardrails import wrap_untrusted_xml
 from src.system2.response_verifier import ReplyDecision, select_verified_reply
 
@@ -1172,6 +1172,36 @@ class System2Responder:
         self.last_verification = decision
         return decision.reply
 
+    def generate_native_gemini(self, *, prompt: str, system_prompt: str) -> str | None:
+        """Fallback single-turn call via native Gemini SDK when OpenAI-compatible clients are unavailable."""
+        if not self.settings.gemini_api_key:
+            return None
+        try:
+            from google import genai  # type: ignore[import-not-found]
+            from google.genai import types  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        client = genai.Client(api_key=self.settings.gemini_api_key)
+        full_prompt = f"{system_prompt}\n{prompt}"
+        for model_name in self.settings.gemini_model_chain:
+            try:
+                with traced_generation("assistant-gemini", model=model_name):
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=full_prompt,
+                        config=types.GenerateContentConfig(temperature=0.3),
+                    )
+                text = (resp.text or "").strip()
+                if text:
+                    return text
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Gemini assistant model %s failed (%s); trying next.",
+                    model_name,
+                    redact_secrets(str(exc)),
+                )
+        return None
+
     def _generate_candidate(
         self,
         purpose: str,
@@ -1312,11 +1342,13 @@ class System2Responder:
                     {
                         "model": model_name,
                         "error_type": type(exc).__name__,
-                        "detail": str(exc)[:220],
+                        "detail": redact_secrets(str(exc))[:220],
                     }
                 )
                 logger.warning(
-                    "Gemini responder model %s failed (%s); trying next.", model_name, exc
+                    "Gemini responder model %s failed (%s); trying next.",
+                    model_name,
+                    redact_secrets(str(exc)),
                 )
                 continue
 

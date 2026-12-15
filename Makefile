@@ -1,9 +1,6 @@
 .PHONY: dev test eval scan lint demo seed docker-up docker-down
 
-PYTHON ?= .venv/Scripts/python.exe
-ifeq ($(wildcard $(PYTHON)),)
-PYTHON := python
-endif
+PYTHON ?= $(firstword $(wildcard .venv/bin/python .venv/Scripts/python.exe python3 python))
 
 dev:
 	$(PYTHON) scripts/seed_demo_data.py

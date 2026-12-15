@@ -162,6 +162,7 @@ class Settings(BaseSettings):
 
     # Google Workspace
     google_service_account_json: str = Field(default="")
+    google_calendar_credentials_json: str = Field(default="")
     google_sheets_spreadsheet_id: str = Field(default="")
     google_calendar_id: str = Field(default="primary")
     timezone: str = Field(default="Asia/Amman")
