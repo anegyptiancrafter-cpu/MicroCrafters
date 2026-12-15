@@ -478,9 +478,15 @@ async def _handle_inbound(
 
     # Handle commands consistently
     if message.kind == "command" or clean_text.startswith("/"):
+        from src.engine.fuzzy_confirm import clear_pending_confirmation
+
         parts = clean_text.split(maxsplit=1)
         cmd = parts[0].lower().split("@")[0] if parts else ""
         arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd in {"/start", "/reset", "/menu", "/help", "/forget"}:
+            with contextlib.suppress(Exception):
+                clear_pending_confirmation(engine.nodes.ledger, thread_id)
 
         if cmd == "/start":
             from src.tenancy import bakery_name_for_tenant, current_tenant
@@ -602,6 +608,8 @@ async def _handle_inbound(
                 target_tid = wiped_tid or thread_id
                 await engine.clear_thread_draft(target_tid, raw_sender_id=message.chat_id)
                 engine.nodes.ledger.expire_thread_pending_cards(target_tid, reason="forgotten")
+                with contextlib.suppress(Exception):
+                    clear_pending_confirmation(engine.nodes.ledger, target_tid)
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "Command /forget failed [thread=%s]: %s",
