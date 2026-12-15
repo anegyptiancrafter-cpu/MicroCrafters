@@ -418,7 +418,6 @@ export const en: Dict = {
   'appr.empty.h': 'New customer orders appear here and on Telegram.',
   'appr.customer': 'Customer',
   'appr.escalation': 'Escalation',
-  'appr.allergy': 'Special note',
   'appr.shortage': 'Stock shortage',
   'appr.stockOk': 'Stock ready',
   'appr.delivery': 'Delivery',

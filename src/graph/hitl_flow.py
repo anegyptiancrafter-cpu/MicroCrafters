@@ -28,6 +28,7 @@ from contracts.schemas import (
     PricingBreakdown,
 )
 from src.agent.executor import stable_args_hash
+from src.audit.ledger import EffectInProgressError
 from src.channels.cards import (
     _build_considered_line,
     render_finalized_card_html,
@@ -139,7 +140,7 @@ async def run_dispatch_approval_card(
             )
             dispatches.append(card_resp)
 
-        if card.card_type != "owner_ops_procurement":
+        if card.card_type != "owner_ops_procurement" and card.card_version == 1:
             if not pending_reply:
                 audio_bytes, audio_mime = nodes._turn_audio(state)
                 try:
@@ -166,7 +167,7 @@ async def run_dispatch_approval_card(
                         if lang == "en"
                         else f"تم تجهيز طلبك ورفعته للمالك للموافقة.\n\nرقم الطلب: {order_ref}\nالمجموع: {total:.2f} د.أ"
                     )
-            if state.get("channel") == "whatsapp" and pending_reply:
+            if state.get("channel") == "whatsapp" and card.card_version == 1 and pending_reply:
                 cust_resp = await nodes.gateway.send_text_message(
                     SendWhatsAppTextRequest(
                         to_phone=card.customer_phone,
@@ -175,7 +176,7 @@ async def run_dispatch_approval_card(
                     )
                 )
                 dispatches.append(cust_resp)
-        else:
+        elif card.card_type == "owner_ops_procurement":
             pending_reply = (
                 f"تم تجهيز مسودة قائمة المشتريات وجدول التحضير ({card.approval_id}) "
                 "بانتظار اعتماد المالك."
@@ -252,6 +253,16 @@ async def run_recompute_hitl_patch(
     decision = OwnerDecision.model_validate(state["owner_decision"])
     matcher = nodes.menu_matcher
 
+    updated_lines = list(old_card.lines)
+    instr = (decision.edit_instruction or "").strip()
+    qty_match = re.search(
+        r"(?:الكمية|كمية|خليهم|خليها|qty)\s*[:=]?\s*(-?\d+(?:\.\d+)?)", instr, re.IGNORECASE
+    )
+    if qty_match and updated_lines:
+        new_qty = float(qty_match.group(1))
+        if not (0 < new_qty <= 1000):
+            raise ValueError(f"invalid_edit_quantity: {new_qty} (must be between 0 and 1000)")
+
     nodes.ledger.supersede_hitl_card(old_card.approval_id)
     if old_card.plan_id:
         nodes.ledger.supersede_plan_facts(old_card.plan_id)
@@ -274,27 +285,35 @@ async def run_recompute_hitl_patch(
         note=decision.edit_instruction or decision.edited_notes,
     )
 
-    updated_lines = list(old_card.lines)
-    instr = (decision.edit_instruction or "").strip()
-    qty_match = re.search(
-        r"(?:الكمية|كمية|خليهم|خليها|qty)\s*[:=]?\s*(\d+(?:\.\d+)?)", instr, re.IGNORECASE
-    )
     if qty_match and updated_lines:
         new_qty = float(qty_match.group(1))
-        if new_qty > 0:
-            first = updated_lines[0]
-            updated_lines[0] = first.model_copy(update={"quantity": new_qty})
-            updated_lines = [
-                ln.model_copy(
-                    update={
-                        "line_total_jod": max(
-                            0.001,
-                            float(quantize_jod(to_decimal(ln.unit_price_jod) * to_decimal(ln.quantity))),
-                        )
-                    }
-                )
-                for ln in updated_lines
-            ]
+        target_idx = 0
+        idx_match = re.search(r"(?:السطر|سطر|line|item)\s*#?\s*(\d+)", instr, re.IGNORECASE)
+        if idx_match:
+            candidate_idx = int(idx_match.group(1)) - 1
+            if 0 <= candidate_idx < len(updated_lines):
+                target_idx = candidate_idx
+        else:
+            instr_low = instr.lower()
+            for i, ln in enumerate(updated_lines):
+                if (ln.name_ar and ln.name_ar in instr) or (
+                    ln.name_en and ln.name_en.lower() in instr_low
+                ):
+                    target_idx = i
+                    break
+        target_line = updated_lines[target_idx]
+        updated_lines[target_idx] = target_line.model_copy(update={"quantity": new_qty})
+        updated_lines = [
+            ln.model_copy(
+                update={
+                    "line_total_jod": max(
+                        0.001,
+                        float(quantize_jod(to_decimal(ln.unit_price_jod) * to_decimal(ln.quantity))),
+                    )
+                }
+            )
+            for ln in updated_lines
+        ]
 
     delivery_mode = decision.edited_delivery_mode or old_card.delivery_mode
     zone_obj = matcher.match_zone(old_card.delivery_zone) if old_card.delivery_zone else None
@@ -444,7 +463,6 @@ async def run_recompute_hitl_patch(
         "run_id": new_run_id,
         "active_plan_id": new_plan_id,
         "evidence_bundle": evidence_bundle,
-        "customer_reply": "",
         "matched_lines": [ln.model_dump() for ln in updated_lines],
         "pricing": pricing.model_dump() if pricing else state.get("pricing"),
         "inventory_check": inv_check.model_dump() if inv_check else state.get("inventory_check"),
@@ -475,6 +493,7 @@ async def run_execute_approved_writes(
 
     if nodes.ledger.get_runtime_kv("system_paused") == "true":
         paused_msg = "الاستقبال متوقف مؤقتاً، بس طلبك محفوظ ورح يتابع معك فريق المخبز قريباً."
+        nodes.ledger.release_hitl_claim(card.run_id)
         nodes.ledger.append(
             thread_id=card.thread_id,
             run_id=card.run_id,
@@ -482,16 +501,32 @@ async def run_execute_approved_writes(
             actor="kill_switch",
             payload={"approval_id": card.approval_id},
         )
+        if card.channel == "telegram":
+            owner_chat = PseudonymService(nodes.ledger, nodes.settings).resolve_owner_telegram_chat_id()
+            if owner_chat:
+                with contextlib.suppress(Exception):
+                    dispatches.append(
+                        await nodes.gateway.send_telegram_text(
+                            SendTelegramTextRequest(
+                                chat_id=owner_chat,
+                                text=html.escape(
+                                    f"⏸️ تعذر تنفيذ اعتماد البطاقة {card.approval_id} لأن النظام متوقف مؤقتاً (/pause). "
+                                    "أُعيدت البطاقة لحالة معلّقة — أرسل /resume ثم أعد الاعتماد."
+                                ),
+                                thread_id=card.thread_id,
+                            )
+                        )
+                    )
         return {
             "customer_reply": paused_msg,
+            "whatsapp_dispatches": dispatches,
             "dry_run_report": {"approval_id": card.approval_id, "passed": False, "paused": True},
             "trace_events": [{"step": "execute_approved_writes", "blocked_by_pause": True}],
         }
 
-    nodes.ledger.mark_hitl_decision(card.run_id, decision.model_dump())
-
     # Owner Ops Procurement Dispatch
     if card.card_type == "owner_ops_procurement":
+        nodes.ledger.mark_hitl_decision(card.run_id, decision.model_dump())
         items = [IngredientRequirement.model_validate(i) for i in card.procurement_items]
         est_cost = card.inventory.procurement_estimated_cost_jod if card.inventory else 0.0
         eff_st = nodes.ledger.claim_effect(
@@ -500,6 +535,10 @@ async def run_execute_approved_writes(
             effect_key="record_procurement_list",
             compensating_action="cancel_procurement_list",
         )
+        if eff_st == "in_progress":
+            raise EffectInProgressError(
+                f"Effect 'record_procurement_list' for {card.approval_id} is already in progress"
+            )
         if eff_st == "already_committed":
             proc_res = (
                 nodes.ledger.get_effect(card.approval_id, "record_procurement_list") or {}
@@ -574,6 +613,7 @@ async def run_execute_approved_writes(
 
     # Cancel / Complaint Escalations
     if card.card_type in {"cancel_escalation", "complaint_escalation"}:
+        nodes.ledger.mark_hitl_decision(card.run_id, decision.model_dump())
         order_rec: dict[str, Any] | None = None
         if (
             card.card_type == "cancel_escalation"
@@ -586,6 +626,10 @@ async def run_execute_approved_writes(
                 effect_key="cancel_order",
                 compensating_action="restore_order_confirmed",
             )
+            if eff_c == "in_progress":
+                raise EffectInProgressError(
+                    f"Effect 'cancel_order' for {card.approval_id} is already in progress"
+                )
             if eff_c == "already_committed":
                 order_rec = (nodes.ledger.get_effect(card.approval_id, "cancel_order") or {}).get(
                     "payload"
@@ -745,7 +789,31 @@ async def run_execute_approved_writes(
         )
         # Terminal: the claim must not look "stuck" and resurface as a pending card forever.
         nodes.ledger.close_claimed_hitl(card.run_id, "blocked:dry_run")
+        err_summary = "; ".join(dry_run.errors)[:240]
         if card.channel == "telegram":
+            owner_chat = PseudonymService(nodes.ledger, nodes.settings).resolve_owner_telegram_chat_id()
+            if owner_chat:
+                with contextlib.suppress(Exception):
+                    dispatches.append(
+                        await nodes.gateway.send_telegram_text(
+                            SendTelegramTextRequest(
+                                chat_id=owner_chat,
+                                text=html.escape(
+                                    f"⚠️ تعذر تنفيذ البطاقة {card.approval_id} — فشل التحقق المسبق (dry-run):\n"
+                                    f"{err_summary}"
+                                ),
+                                thread_id=card.thread_id,
+                            )
+                        )
+                    )
+            with contextlib.suppress(Exception):
+                await finalize_telegram_card_if_sent(
+                    nodes,
+                    card,
+                    status_label="موقوف — فشل التحقق المسبق ⚠️",
+                    actor="dry_run_executor",
+                    note=err_summary or None,
+                )
             blocked_chat = resolve_telegram_customer_chat_id(nodes, state, card)
             if blocked_chat:
                 with contextlib.suppress(Exception):  # the ledger still records the block
@@ -758,6 +826,15 @@ async def run_execute_approved_writes(
                             )
                         )
                     )
+        else:
+            with contextlib.suppress(Exception):
+                await nodes.gateway.send_text_message(
+                    SendWhatsAppTextRequest(
+                        to_phone=nodes.settings.owner_whatsapp_number,
+                        body=f"⚠️ تعذر تنفيذ البطاقة {card.approval_id} — فشل التحقق المسبق: {err_summary}",
+                        thread_id=card.thread_id,
+                    )
+                )
         return {
             "dry_run_report": dry_run.model_dump(),
             "customer_reply": alert_msg,
@@ -768,6 +845,7 @@ async def run_execute_approved_writes(
 
     if nodes.ledger.get_runtime_kv("system_paused") == "true":
         paused_msg = "الاستقبال متوقف مؤقتاً، بس طلبك محفوظ ورح يتابع معك فريق المخبز قريباً."
+        nodes.ledger.release_hitl_claim(card.run_id)
         nodes.ledger.append(
             thread_id=card.thread_id,
             run_id=card.run_id,
@@ -775,12 +853,31 @@ async def run_execute_approved_writes(
             actor="kill_switch",
             payload={"approval_id": card.approval_id},
         )
+        if card.channel == "telegram":
+            owner_chat = PseudonymService(nodes.ledger, nodes.settings).resolve_owner_telegram_chat_id()
+            if owner_chat:
+                with contextlib.suppress(Exception):
+                    dispatches.append(
+                        await nodes.gateway.send_telegram_text(
+                            SendTelegramTextRequest(
+                                chat_id=owner_chat,
+                                text=html.escape(
+                                    f"⏸️ تعذر تنفيذ اعتماد البطاقة {card.approval_id} لأن النظام متوقف مؤقتاً (/pause). "
+                                    "أُعيدت البطاقة لحالة معلّقة — أرسل /resume ثم أعد الاعتماد."
+                                ),
+                                thread_id=card.thread_id,
+                            )
+                        )
+                    )
         return {
             "dry_run_report": {**dry_run.model_dump(), "passed": False, "paused": True},
             "customer_reply": paused_msg,
+            "whatsapp_dispatches": dispatches,
             "audit_hashes": audit_hashes,
             "trace_events": [{"step": "execute_approved_writes", "blocked_by_pause": True}],
         }
+
+    nodes.ledger.mark_hitl_decision(card.run_id, decision.model_dump())
 
     def _safe_reply_builder(
         *,

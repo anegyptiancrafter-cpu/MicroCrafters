@@ -8,10 +8,8 @@ import contextlib
 import html
 import logging
 import os
-import tempfile
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -35,7 +33,10 @@ from src.observability.tracing import redact_secrets
 from src.tenancy import (
     bakery_name_for_tenant,
     bind_route,
+    consume_owner_link_token,
+    current_tenant,
     ensure_tenant,
+    list_active_tenants,
     lookup_route,
     tenant_scope,
     valid_tenant,
@@ -109,9 +110,47 @@ class TelegramAdapter:
         tenant: str | None = None
         if chat_id:
             db_path = self.engine.settings.sqlite_db_file
-            text = str(((update.get("message") or {}).get("text")) or "")
+            msg_obj = update.get("message") or {}
+            text = str(msg_obj.get("text") or "")
             parts = text.split(maxsplit=1)
-            payload = parts[1].strip() if len(parts) > 1 and parts[0].split("@")[0] == "/start" else ""
+            is_start = bool(parts) and parts[0].split("@")[0].lower() == "/start"
+            payload = parts[1].strip() if is_start and len(parts) > 1 else ""
+            if is_start and payload.startswith("link_"):
+                raw_link_token = payload[len("link_") :]
+                chat_type = str((msg_obj.get("chat") or {}).get("type", "private"))
+                if chat_type != "private":
+                    return {"status": "ignored", "reason": "owner_link_requires_private_chat"}
+                linked_tenant = await asyncio.to_thread(
+                    consume_owner_link_token, db_path, raw_link_token
+                )
+                if linked_tenant and await asyncio.to_thread(
+                    bakery_name_for_tenant, db_path, linked_tenant
+                ):
+                    await asyncio.to_thread(ensure_tenant, self.engine, linked_tenant)
+                    with tenant_scope(linked_tenant):
+                        await asyncio.to_thread(
+                            self.engine.nodes.ledger.set_runtime_kv,
+                            "owner_telegram_chat_id",
+                            chat_id,
+                        )
+                        _, owner_thread_id = await asyncio.to_thread(
+                            self.privacy.resolve_identity, "telegram", chat_id
+                        )
+                    await asyncio.to_thread(
+                        bind_route, db_path, "telegram", chat_id, linked_tenant, allow_overwrite=True
+                    )
+                    await self.send_text(
+                        chat_id,
+                        "✅ تم ربط هذه المحادثة كحساب المالك لهذا المخبز بنجاح. ستصلك بطاقات اعتماد الطلبات هنا.",
+                        thread_id=owner_thread_id,
+                    )
+                    return {"status": "owner_linked", "tenant": linked_tenant}
+                await self.send_text(
+                    chat_id,
+                    "⚠️ رمز ربط المالك غير صالح أو منتهي الصلاحية. اطلب رابطاً جديداً من لوحة التحكم.",
+                    thread_id="telegram:owner-link",
+                )
+                return {"status": "invalid_owner_link"}
             tenant = await asyncio.to_thread(self._resolve_tenant, db_path, chat_id, payload)
             if tenant:
                 await asyncio.to_thread(ensure_tenant, self.engine, tenant)
@@ -120,10 +159,19 @@ class TelegramAdapter:
 
     @staticmethod
     def _resolve_tenant(db_path: Any, chat_id: str, payload: str) -> str | None:
+        existing = lookup_route(db_path, "telegram", chat_id)
         if valid_tenant(payload) and bakery_name_for_tenant(db_path, payload):
-            bind_route(db_path, "telegram", chat_id, payload)
+            if existing is not None and existing != payload:
+                logger.warning(
+                    "Refusing silent tenant route overwrite for Telegram chat (existing=%s requested=%s)",
+                    existing,
+                    payload,
+                )
+                return existing
+            if existing is None:
+                bind_route(db_path, "telegram", chat_id, payload)
             return payload
-        return lookup_route(db_path, "telegram", chat_id)
+        return existing
 
     async def _process_update_routed(
         self, update: dict[str, Any], *, registry: Any = None
@@ -134,10 +182,13 @@ class TelegramAdapter:
         if not chat_id:
             return {"status": "ignored", "reason": "no_chat_id"}
 
-        chat_hash = self.privacy._lookup_key("telegram", chat_id)
+        chat_hash = await asyncio.to_thread(self.privacy._lookup_key, "telegram", chat_id)
         if update_id_raw is not None:
             uid = int(update_id_raw)
-            if not self.engine.nodes.ledger.claim_telegram_update(uid, chat_hash):
+            claimed = await asyncio.to_thread(
+                self.engine.nodes.ledger.claim_telegram_update, uid, chat_hash
+            )
+            if not claimed:
                 logger.info("Skipping duplicate Telegram update_id=%s", uid)
                 return {"status": "duplicate", "update_id": uid}
         else:
@@ -148,7 +199,9 @@ class TelegramAdapter:
             try:
                 result = await self._process_update_locked(update, chat_id, registry=registry)
                 if uid >= 0:
-                    self.engine.nodes.ledger.complete_telegram_update(uid, "done")
+                    await asyncio.to_thread(
+                        self.engine.nodes.ledger.complete_telegram_update, uid, "done"
+                    )
                 return result
             except Exception as exc:  # noqa: BLE001
                 trace_id = uuid.uuid4().hex[:8]
@@ -158,8 +211,12 @@ class TelegramAdapter:
                     redact_secrets(str(exc)),
                 )
                 if uid >= 0:
-                    self.engine.nodes.ledger.complete_telegram_update(uid, "error")
-                _, thread_id = self.privacy.resolve_identity("telegram", chat_id)
+                    await asyncio.to_thread(
+                        self.engine.nodes.ledger.complete_telegram_update, uid, "error"
+                    )
+                _, thread_id = await asyncio.to_thread(
+                    self.privacy.resolve_identity, "telegram", chat_id
+                )
                 with contextlib.suppress(Exception):
                     await self.send_text(
                         chat_id,
@@ -185,9 +242,11 @@ class TelegramAdapter:
     async def _process_update_locked(
         self, update: dict[str, Any], chat_id: str, *, registry: Any = None
     ) -> dict[str, Any]:
-        # 1. Handle edited_message politely
+        # 1. Handle edited_message politely (rate-limited like normal inbound messages)
         if "edited_message" in update:
             _, thread_id = self.privacy.resolve_identity("telegram", chat_id)
+            if not self.privacy.check_rate_limit("telegram", chat_id):
+                return {"status": "rate_limited", "thread_id": thread_id}
             chat_type = (update["edited_message"].get("chat") or {}).get("type", "private")
             if chat_type == "private":
                 await self.send_text(
@@ -235,24 +294,41 @@ class TelegramAdapter:
         reply_to = str((msg.get("reply_to_message") or {}).get("message_id") or "") or None
         ts = datetime.now(UTC).isoformat()
 
-        # 5. Check pending Owner ForceReply edit flow
+        # 5. Check pending Owner ForceReply edit flow (bound to prompt_message_id)
         text = str(msg.get("text") or "").strip()
         if is_owner and text.startswith("/"):
             cmd_head = text.split(maxsplit=1)[0].lower().split("@")[0]
             if cmd_head in {"/reset", "/forget", "/cancel"}:
                 self.engine.nodes.ledger.delete_runtime_kv(f"tg_pending_edit:{raw_sender_id}")
         if is_owner and text and not text.startswith("/"):
-            pending_edit_approval = self.engine.nodes.ledger.get_runtime_kv(
+            pending_raw = self.engine.nodes.ledger.get_runtime_kv(
                 f"tg_pending_edit:{raw_sender_id}"
             )
-            if pending_edit_approval:
-                self.engine.nodes.ledger.delete_runtime_kv(f"tg_pending_edit:{raw_sender_id}")
-                return await self._apply_owner_edit_reply(
-                    chat_id=chat_id,
-                    approval_id=pending_edit_approval,
-                    edit_text=text,
-                    actor=f"owner_telegram:{user_ref}",
-                )
+            if pending_raw:
+                import json
+
+                prompt_msg_id: str | None = None
+                pending_edit_approval = pending_raw
+                try:
+                    parsed = json.loads(pending_raw)
+                    if isinstance(parsed, dict) and parsed.get("approval_id"):
+                        pending_edit_approval = str(parsed["approval_id"])
+                        prompt_msg_id = (
+                            str(parsed["prompt_message_id"])
+                            if parsed.get("prompt_message_id")
+                            else None
+                        )
+                except (ValueError, TypeError):
+                    pass
+                # Only consume pending edit when the owner actually replies to the ForceReply prompt.
+                if prompt_msg_id is None or reply_to == prompt_msg_id:
+                    self.engine.nodes.ledger.delete_runtime_kv(f"tg_pending_edit:{raw_sender_id}")
+                    return await self._apply_owner_edit_reply(
+                        chat_id=chat_id,
+                        approval_id=pending_edit_approval,
+                        edit_text=text,
+                        actor=f"owner_telegram:{user_ref}",
+                    )
 
         # 6. Voice / audio messages
         voice_or_audio = msg.get("voice") or msg.get("audio")
@@ -341,25 +417,31 @@ class TelegramAdapter:
 
         file_id = str(media.get("file_id") or "")
         inline_b64 = media.get("bytes_b64")
-        tmp_path: Path | None = None
-        try:
-            if inline_b64:
-                audio_bytes = base64.b64decode(inline_b64)
-                filename = str(media.get("file_name") or "telegram_voice.ogg")
-            else:
-                audio_bytes, filename = await self.backend.get_file_and_download(
-                    file_id, max_bytes=self.settings.telegram_max_audio_bytes
+        if inline_b64:
+            # Estimate decoded length before allocating memory for base64 decode
+            est_size = (len(str(inline_b64)) * 3) // 4
+            if est_size > self.settings.telegram_max_audio_bytes:
+                await self.send_text(
+                    chat_id,
+                    "حجم التسجيل كبير شوي. جرّب تسجيل أقصر أو اكتب طلبك.",
+                    thread_id=thread_id,
                 )
-            suffix = Path(filename).suffix or ".ogg"
-            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
-                tf.write(audio_bytes)
-                tmp_path = Path(tf.name)
-            # File handle is closed; read clean bytes and delete temp voice immediately in finally
-            raw_for_stt = tmp_path.read_bytes()
-            audio_b64 = base64.b64encode(raw_for_stt).decode("ascii")
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+                return {"status": "audio_too_large", "thread_id": thread_id}
+            audio_bytes = base64.b64decode(inline_b64)
+            if len(audio_bytes) > self.settings.telegram_max_audio_bytes:
+                await self.send_text(
+                    chat_id,
+                    "حجم التسجيل كبير شوي. جرّب تسجيل أقصر أو اكتب طلبك.",
+                    thread_id=thread_id,
+                )
+                return {"status": "audio_too_large", "thread_id": thread_id}
+            filename = str(media.get("file_name") or "telegram_voice.ogg")
+            audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
+        else:
+            audio_bytes, filename = await self.backend.get_file_and_download(
+                file_id, max_bytes=self.settings.telegram_max_audio_bytes
+            )
+            audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
 
         inbound = InboundMessage(
             channel="telegram",
@@ -433,16 +515,30 @@ class TelegramAdapter:
 
         owner_ref, _ = self.privacy.resolve_identity("telegram", raw_sender_id)
         if op == "e":
-            ledger.set_runtime_kv(f"tg_pending_edit:{raw_sender_id}", approval_id)
+            import json
+
+            card_type = str((rec.get("card") or {}).get("card_type") or "")
+            if card_type == "deposit_followup":
+                await _ack("التعديل غير متاح لبطاقات متابعة العربون.", show_alert=True)
+                return {"status": "edit_not_supported", "approval_id": approval_id}
             await _ack("أرسل التعديل المطلوب في الرد التالي.")
-            await self.send_text(
+            prompt_resp = await self.send_text(
                 chat_id,
                 f"✏️ لتعديل البطاقة {approval_id}، أرسل التعديل المطلوب في رسالة رد "
                 "(مثلاً: الكمية 2 أو السعر 30 العربون 9 استلام):",
                 thread_id=rec["thread_id"],
                 force_reply=True,
             )
-            return {"status": "awaiting_edit_reply", "approval_id": approval_id}
+            prompt_msg_id = str((prompt_resp or {}).get("message_id") or "")
+            ledger.set_runtime_kv(
+                f"tg_pending_edit:{raw_sender_id}",
+                json.dumps({"approval_id": approval_id, "prompt_message_id": prompt_msg_id}),
+            )
+            return {
+                "status": "awaiting_edit_reply",
+                "approval_id": approval_id,
+                "prompt_message_id": prompt_msg_id,
+            }
 
         action = "approve" if op == "a" else "reject"
         await _ack("جاري التنفيذ..." if op == "a" else "تم تسجيل الرفض...")
@@ -478,9 +574,24 @@ class TelegramAdapter:
             return {"status": "not_pending"}
 
         card = OwnerApprovalCard.model_validate(rec["card"])
-        decision = parse_telegram_edit_reply(edit_text, card).model_copy(
-            update={"recompute_only": True, "decided_by": actor}
-        )
+        if card.card_type == "deposit_followup":
+            await self.send_text(
+                chat_id,
+                "التعديل غير متاح لبطاقات متابعة العربون؛ استخدم اعتماد أو رفض.",
+                thread_id=card.thread_id,
+            )
+            return {"status": "edit_not_supported", "approval_id": approval_id}
+        try:
+            decision = parse_telegram_edit_reply(
+                edit_text, card, timezone_name=self.settings.timezone
+            ).model_copy(update={"recompute_only": True, "decided_by": actor})
+        except ValueError as exc:
+            await self.send_text(
+                chat_id,
+                f"⚠️ تعذر تطبيق التعديل: {exc}",
+                thread_id=card.thread_id,
+            )
+            return {"status": "invalid_edit", "approval_id": approval_id, "detail": str(exc)}
         claimed, outcome = await resume_hitl_decision(
             self.engine, approval_id, decision, is_approval_id=True
         )
@@ -493,10 +604,10 @@ class TelegramAdapter:
         return outcome
 
 
-async def run_approval_reminder_sweep(
+async def _run_approval_reminder_sweep_scoped(
     engine: MicroCraftWorkflowEngine, settings: Settings
 ) -> dict[str, int]:
-    """Send non-auto-approving owner reminders & handle 24h expired HITL cards."""
+    """Send non-auto-approving owner reminders & handle 24h expired HITL cards inside active scope."""
     ledger = engine.nodes.ledger
     due_remind, due_expire = ledger.list_due_approval_reminders(settings.approval_reminder_min)
     reminded = 0
@@ -515,8 +626,8 @@ async def run_approval_reminder_sweep(
                     thread_id=rec["thread_id"],
                 )
             )
-        ledger.mark_reminder_sent(rec["approval_id"])
-        reminded += 1
+            ledger.mark_reminder_sent(rec["approval_id"])
+            reminded += 1
 
     for rec in due_expire:
         if ledger.mark_approval_expired(rec["approval_id"]):
@@ -547,6 +658,36 @@ async def run_approval_reminder_sweep(
     return {"reminded": reminded, "expired": expired}
 
 
+async def run_approval_reminder_sweep(
+    engine: MicroCraftWorkflowEngine, settings: Settings
+) -> dict[str, int]:
+    """Sweep approval reminders & expirations across shared space and all active tenants."""
+    if current_tenant() is not None:
+        return await _run_approval_reminder_sweep_scoped(engine, settings)
+
+    total = {"reminded": 0, "expired": 0, "errors": 0}
+    scopes: list[str | None] = [
+        None,
+        *await asyncio.to_thread(list_active_tenants, settings.sqlite_db_file),
+    ]
+    for tenant in scopes:
+        try:
+            if tenant is not None:
+                await asyncio.to_thread(ensure_tenant, engine, tenant)
+            with tenant_scope(tenant):
+                part = await _run_approval_reminder_sweep_scoped(engine, settings)
+                total["reminded"] += part["reminded"]
+                total["expired"] += part["expired"]
+        except Exception as exc:  # noqa: BLE001
+            total["errors"] += 1
+            logger.warning(
+                "Approval reminder sweep failed for tenant=%s: %s",
+                tenant or "shared",
+                redact_secrets(str(exc)),
+            )
+    return total
+
+
 class TelegramPoller:
     """Lifecycle-managed Telegram long-polling loop with reload guard and 409 backoff."""
 
@@ -564,6 +705,8 @@ class TelegramPoller:
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._offset: int | None = None
+        self._error_retries: dict[int, int] = {}
+        self._max_error_retries = 5
 
     async def start(self) -> bool:
         """Start polling if configured, using SQLite lease to prevent duplicate pollers."""
@@ -587,19 +730,73 @@ class TelegramPoller:
         return True
 
     async def poll_once(self) -> int:
-        """Fetch and process one batch of updates (useful in unit tests and single-tick runs)."""
+        """Fetch and process one batch concurrently across chats while preserving FIFO per chat."""
         updates = await self.adapter.backend.get_updates(
             offset=self._offset,
             timeout=25,
             allowed_updates=["message", "edited_message", "callback_query"],
         )
-        processed = 0
+        if not updates:
+            return 0
+
+        by_chat: dict[str, list[dict[str, Any]]] = {}
+        all_uids: list[int] = []
         for upd in updates:
             uid = int(upd.get("update_id", 0))
-            if self._offset is None or uid >= self._offset:
-                self._offset = uid + 1
-            await self.adapter.process_update(upd, registry=self.registry)
-            processed += 1
+            all_uids.append(uid)
+            chat_key = self.adapter._extract_chat_id(upd) or f"__no_chat__:{uid}"
+            by_chat.setdefault(chat_key, []).append(upd)
+
+        sem = asyncio.Semaphore(8)
+        retry_uids: list[int] = []
+        processed = 0
+
+        async def _run_chat_batch(batch: list[dict[str, Any]]) -> int:
+            nonlocal processed
+            chat_done = 0
+            async with sem:
+                for upd in batch:
+                    uid = int(upd.get("update_id", 0))
+                    try:
+                        result = await self.adapter.process_update(upd, registry=self.registry)
+                        failed = isinstance(result, dict) and result.get("status") == "error"
+                    except Exception:
+                        logger.exception("Unhandled exception polling Telegram update_id=%s", uid)
+                        failed = True
+                    if failed:
+                        retries = self._error_retries.get(uid, 0) + 1
+                        self._error_retries[uid] = retries
+                        if retries < self._max_error_retries:
+                            logger.warning(
+                                "Telegram update_id=%s failed (attempt %d/%d); holding offset for retry.",
+                                uid,
+                                retries,
+                                self._max_error_retries,
+                            )
+                            retry_uids.append(uid)
+                            break
+                        logger.error(
+                            "Telegram update_id=%s exhausted %d error retries; advancing offset.",
+                            uid,
+                            retries,
+                        )
+                        self._error_retries.pop(uid, None)
+                    else:
+                        self._error_retries.pop(uid, None)
+                    chat_done += 1
+            return chat_done
+
+        results = await asyncio.gather(*[_run_chat_batch(b) for b in by_chat.values()])
+        processed = sum(results)
+
+        if retry_uids:
+            next_offset = min(retry_uids)
+            if self._offset is None or next_offset > self._offset:
+                self._offset = next_offset
+        elif all_uids:
+            max_uid = max(all_uids)
+            if self._offset is None or max_uid >= self._offset:
+                self._offset = max_uid + 1
         return processed
 
     async def _poll_loop(self) -> None:
@@ -607,10 +804,15 @@ class TelegramPoller:
         backoff = 1.0
         try:
             while not self._stop_event.is_set():
-                ledger.acquire_poller_lease("telegram_polling", self.instance_id, os.getpid())
+                if not ledger.acquire_poller_lease(
+                    "telegram_polling", self.instance_id, os.getpid()
+                ):
+                    logger.warning(
+                        "Lost Telegram polling lease to another instance; stopping poll loop."
+                    )
+                    break
                 try:
                     await self.poll_once()
-                    await run_approval_reminder_sweep(self.adapter.engine, self.settings)
                     backoff = 1.0
                 except TelegramConflictError as exc:
                     logger.error(
@@ -620,6 +822,7 @@ class TelegramPoller:
                     )
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2.0, 30.0)
+                    continue
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -630,6 +833,16 @@ class TelegramPoller:
                     )
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2.0, 15.0)
+                    continue
+                try:
+                    await run_approval_reminder_sweep(self.adapter.engine, self.settings)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Approval reminder sweep error (polling unaffected): %s",
+                        redact_secrets(str(exc)),
+                    )
         finally:
             ledger.release_poller_lease("telegram_polling", self.instance_id)
 

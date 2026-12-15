@@ -290,12 +290,23 @@ class Settings(BaseSettings):
 
 
 _ACTIVE_SETTINGS: Settings | None = None
+_RUNTIME_DIRS_READY: set[tuple[str, str, str]] = set()
 
 
 def set_active_settings(settings: Settings | None) -> None:
     """Override active runtime settings and clear stale backend caches."""
     global _ACTIVE_SETTINGS
     _ACTIVE_SETTINGS = settings
+    _RUNTIME_DIRS_READY.clear()
+    if settings is not None:
+        settings.ensure_runtime_dirs()
+        _RUNTIME_DIRS_READY.add(
+            (
+                str(settings.sqlite_db_path),
+                str(settings.checkpoint_db_path),
+                str(settings.invoice_output_dir),
+            )
+        )
     clear_runtime_caches()
 
 
@@ -346,6 +357,13 @@ def get_settings() -> Settings:
 def get_active_settings() -> Settings:
     """Return active overridden settings if set, else default cached Settings."""
     if _ACTIVE_SETTINGS is not None:
-        _ACTIVE_SETTINGS.ensure_runtime_dirs()
+        key = (
+            str(_ACTIVE_SETTINGS.sqlite_db_path),
+            str(_ACTIVE_SETTINGS.checkpoint_db_path),
+            str(_ACTIVE_SETTINGS.invoice_output_dir),
+        )
+        if key not in _RUNTIME_DIRS_READY:
+            _ACTIVE_SETTINGS.ensure_runtime_dirs()
+            _RUNTIME_DIRS_READY.add(key)
         return _ACTIVE_SETTINGS
     return get_settings()

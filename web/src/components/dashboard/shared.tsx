@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, MapPin, Store, X } from 'lucide-react';
+import { Check, MapPin, Store, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, type ApprovalCard } from '../../lib/api';
@@ -67,7 +67,6 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
         </div>
         <div className="flex flex-wrap gap-1.5">
           {card.card_type === 'escalation' && <Badge tone="warn">{t('appr.escalation')}</Badge>}
-          {card.allergy_warning && <Badge tone="bad">{t('appr.allergy')}</Badge>}
           {short ? <Badge tone="warn">{t('appr.shortage')}</Badge> : card.inventory && <Badge tone="ok">{t('appr.stockOk')}</Badge>}
         </div>
       </div>
@@ -101,9 +100,6 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
         </dl>
       )}
 
-      {card.allergy_warning && (
-        <p className="mt-3 flex items-start gap-2 rounded-xl bg-bad-bg px-3.5 py-2.5 text-sm text-bad"><AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden />{card.allergy_warning}</p>
-      )}
       {short && !compact && (
         <p className="mt-3 rounded-xl bg-warn-bg px-3.5 py-2.5 text-sm text-warn">
           {t('appr.missing')}: {card.inventory!.shortages.map((s) => `${name(s)} (${num(s.shortage_qty, locale, 2)} ${s.unit})`).join('، ')}

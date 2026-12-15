@@ -85,6 +85,53 @@ def _split_top_level(body: str) -> list[str]:
     return parts
 
 
+def _qualify_outside_quotes(expr: str, table: str, cols: set[str]) -> str:
+    """Qualify bare target column references in SQL expressions without touching string literals."""
+    parts: list[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if expr[j] == "'":
+                    if j + 1 < n and expr[j + 1] == "'":
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            parts.append(expr[i:j])
+            i = j
+        elif ch == '"':
+            j = i + 1
+            while j < n:
+                if expr[j] == '"':
+                    if j + 1 < n and expr[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            parts.append(expr[i:j])
+            i = j
+        else:
+            j = i
+            while j < n and expr[j] not in ("'", '"'):
+                j += 1
+            segment = expr[i:j]
+            for name in cols:
+                segment = re.sub(
+                    rf"(?<![\w.]){re.escape(name)}(?![\w(])",
+                    f"{table}.{name}",
+                    segment,
+                )
+            parts.append(segment)
+            i = j
+    return "".join(parts)
+
+
 def _qualify_upsert(sql: str) -> str:
     """SQLite resolves bare columns in ``DO UPDATE SET`` to the target row; Postgres calls that
     ambiguous when ``excluded.`` is also in scope, so qualify the bare right-hand side names."""
@@ -101,8 +148,7 @@ def _qualify_upsert(sql: str) -> str:
     for p in parsed:
         assert p is not None
         lead, col, eq, expr = p.groups()
-        for name in cols:
-            expr = re.sub(rf"(?<![\w.]){name}(?![\w(])", f"{table}.{name}", expr)
+        expr = _qualify_outside_quotes(expr, table, cols)
         out.append(f"{lead}{col}{eq}{expr}")
     return f"{m.group('head')}{','.join(out)}{m.group('tail')}"
 
@@ -115,8 +161,60 @@ def _base_translate(sql: str) -> str:
 
 
 def split_script(script: str) -> list[str]:
-    """Split a multi-statement script (no semicolons inside string literals in this code base)."""
-    return [part.strip() for part in script.split(";") if part.strip()]
+    """Split a SQL script on top-level semicolons, respecting quotes and comments."""
+    statements: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(script)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = script[i]
+        nxt = script[i + 1] if i + 1 < n else ""
+        if not in_single and not in_double:
+            if ch == "-" and nxt == "-":
+                j = script.find("\n", i + 2)
+                if j == -1:
+                    break
+                i = j + 1
+                continue
+            if ch == "/" and nxt == "*":
+                j = script.find("*/", i + 2)
+                if j == -1:
+                    break
+                i = j + 2
+                continue
+            if ch == ";":
+                stmt = "".join(buf).strip()
+                if stmt:
+                    statements.append(stmt)
+                buf = []
+                i += 1
+                continue
+        if ch == "'" and not in_double:
+            buf.append(ch)
+            if in_single and nxt == "'":
+                buf.append(nxt)
+                i += 2
+                continue
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            buf.append(ch)
+            if in_double and nxt == '"':
+                buf.append(nxt)
+                i += 2
+                continue
+            in_double = not in_double
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
 
 
 def _coerce(value: Any) -> Any:
@@ -192,7 +290,9 @@ class PgConnection:
     # -- metadata helpers (cached per store)
     def _pk_columns(self, table: str) -> list[str]:
         self._prep()
-        cached = self._store.pk_cache.get(self._ck(table))
+        ck = self._ck(table)
+        with self._store._lock:
+            cached = self._store.pk_cache.get(ck)
         if cached is None:
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -206,13 +306,17 @@ class PgConnection:
                     (table,),
                 )
                 cached = [r[0] for r in cur.fetchall()]
-            self._store.pk_cache[self._ck(table)] = cached
+            with self._store._lock:
+                self._store.pk_cache[ck] = cached
         return cached
 
     def _identity_column(self, table: str) -> str | None:
         self._prep()
         key = self._ck(f"identity:{table}")
-        if key not in self._store.pk_cache:
+        with self._store._lock:
+            found_cached = key in self._store.pk_cache
+            cached = self._store.pk_cache.get(key)
+        if not found_cached:
             col: str | None = None
             with self._conn.cursor() as cur:
                 cur.execute(
@@ -226,8 +330,9 @@ class PgConnection:
                 )
                 found = cur.fetchone()
                 col = found[0] if found else None
-            self._store.pk_cache[key] = [col] if col else []
-        cached = self._store.pk_cache[key]
+            cached = [col] if col else []
+            with self._store._lock:
+                self._store.pk_cache[key] = cached
         return cached[0] if cached else None
 
     def _table_columns(self, table: str) -> list[str]:

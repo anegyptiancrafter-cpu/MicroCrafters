@@ -229,6 +229,7 @@ def test_telegram_webhook_security_dedup_callbacks_edit_and_double_tap(tmp_path:
         )
         assert edit_btn.json()["result"]["status"] == "awaiting_edit_reply"
 
+        edit_prompt_id = int(edit_btn.json()["result"]["prompt_message_id"])
         edit_reply = client.post(
             "/webhook/telegram",
             headers={"X-Telegram-Bot-Api-Secret-Token": "tg-secret-unit"},
@@ -238,6 +239,7 @@ def test_telegram_webhook_security_dedup_callbacks_edit_and_double_tap(tmp_path:
                     "message_id": 55,
                     "chat": {"id": 9990001, "type": "private"},
                     "from": {"id": 9990001},
+                    "reply_to_message": {"message_id": edit_prompt_id},
                     "text": "الكمية 2 استلام",
                 },
             },

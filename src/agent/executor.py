@@ -33,7 +33,7 @@ from contracts.schemas import (
     PricingBreakdown,
 )
 from src.agent.trace import TraceBroadcaster
-from src.audit.ledger import AuditLedger
+from src.audit.ledger import AuditLedger, EffectInProgressError
 from src.config import Settings
 from src.engine.menu_matcher import ARABIC_DIGITS
 
@@ -470,6 +470,10 @@ class OrderExecutor:
             effect_key="generate_invoice",
             compensating_action="unlink_invoice_pdf",
         )
+        if eff1_state == "in_progress":
+            raise EffectInProgressError(
+                f"Effect 'generate_invoice' for {card.approval_id} is already in progress"
+            )
         if eff1_state == "already_committed":
             prev = self.ledger.get_effect(card.approval_id, "generate_invoice")
             invoice_res = (prev or {}).get("payload")
@@ -507,6 +511,10 @@ class OrderExecutor:
             effect_key="upsert_order",
             compensating_action="mark_order_cancelled_pending_owner",
         )
+        if eff2_state == "in_progress":
+            raise EffectInProgressError(
+                f"Effect 'upsert_order' for {card.approval_id} is already in progress"
+            )
         if eff2_state == "already_committed":
             prev = self.ledger.get_effect(card.approval_id, "upsert_order")
             order_res = (prev or {}).get("payload")
@@ -547,7 +555,22 @@ class OrderExecutor:
                 effect_key="deduct_inventory_bom",
                 compensating_action="restore_inventory_bom",
             )
-            if eff3_state != "already_committed":
+            if eff3_state == "in_progress":
+                # Crash-window recovery: deduct_inventory_bom commits its marker in the
+                # same SQLite txn as the stock update. If already recorded, heal the
+                # effects row instead of aborting or double-deducting.
+                prior_ded = self.ledger.get_inventory_deduction(order_id)
+                if prior_ded is None:
+                    raise EffectInProgressError(
+                        f"Effect 'deduct_inventory_bom' for {card.approval_id} is already in progress"
+                    )
+                self.ledger.mark_effect_committed(
+                    approval_id=card.approval_id,
+                    effect_key="deduct_inventory_bom",
+                    external_id=order_id,
+                    payload=prior_ded,
+                )
+            elif eff3_state != "already_committed":
                 ded_res = await gateway.deduct_inventory_bom(
                     DeductInventoryRequest(
                         order_id=order_id,
@@ -574,6 +597,10 @@ class OrderExecutor:
             effect_key="book_oven_slot",
             compensating_action="cancel_oven_slot",
         )
+        if eff4_state == "in_progress":
+            raise EffectInProgressError(
+                f"Effect 'book_oven_slot' for {card.approval_id} is already in progress"
+            )
         if eff4_state == "already_committed":
             prev = self.ledger.get_effect(card.approval_id, "book_oven_slot")
             cal_res = (prev or {}).get("payload")
@@ -611,12 +638,22 @@ class OrderExecutor:
             raise RuntimeError("Simulated crash after book_oven_slot for recovery test")
 
         # Effect 5 & 6: Customer notification + Invoice PDF send
+        raw_invoice_url = (invoice_res or {}).get("pdf_url")
+        reply_invoice_url = (
+            None
+            if (
+                card.channel == "telegram"
+                and raw_invoice_url
+                and not str(raw_invoice_url).startswith(("http://", "https://"))
+            )
+            else raw_invoice_url
+        )
         if inspect.iscoroutinefunction(reply_builder):
             reply = await reply_builder(
                 card=card,
                 decision=decision,
                 final_pricing=final_pricing,
-                invoice_url=(invoice_res or {}).get("pdf_url"),
+                invoice_url=reply_invoice_url,
             )
         else:
             reply = await asyncio.to_thread(
@@ -624,7 +661,7 @@ class OrderExecutor:
                 card=card,
                 decision=decision,
                 final_pricing=final_pricing,
-                invoice_url=(invoice_res or {}).get("pdf_url"),
+                invoice_url=reply_invoice_url,
             )
         eff5_state = self.ledger.claim_effect(
             run_id=card.run_id,
@@ -632,6 +669,10 @@ class OrderExecutor:
             effect_key="send_customer_confirmation",
             compensating_action="send_correction_notice_and_alert_owner",
         )
+        if eff5_state == "in_progress":
+            raise EffectInProgressError(
+                f"Effect 'send_customer_confirmation' for {card.approval_id} is already in progress"
+            )
         if eff5_state == "already_committed":
             prev5 = self.ledger.get_effect(card.approval_id, "send_customer_confirmation")
             if prev5 and prev5.get("payload"):
@@ -682,6 +723,10 @@ class OrderExecutor:
             effect_key="send_invoice_pdf",
             compensating_action="send_correction_notice_and_alert_owner",
         )
+        if eff6_state == "in_progress":
+            raise EffectInProgressError(
+                f"Effect 'send_invoice_pdf' for {card.approval_id} is already in progress"
+            )
         if eff6_state == "already_committed":
             prev6 = self.ledger.get_effect(card.approval_id, "send_invoice_pdf")
             if prev6 and prev6.get("payload"):

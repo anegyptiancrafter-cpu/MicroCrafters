@@ -19,8 +19,8 @@ from opentelemetry.trace import Status, StatusCode
 from src.config import Settings
 
 _TOKEN_REGEXES: tuple[re.Pattern[str], ...] = (
-    re.compile(r"bot\d{8,10}:[A-Za-z0-9_-]{35}"),
-    re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"),
+    re.compile(r"bot\d{8,12}:[A-Za-z0-9_-]{30,50}"),
+    re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,50}\b"),
     re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b"),
     re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9\-_]{24,}\b"),
     re.compile(r"\bsk_[0-9a-fA-F]{32,}\b"),
@@ -50,13 +50,19 @@ def register_redacted_secrets(settings: Settings) -> None:
     candidates = [
         settings.telegram_bot_token,
         settings.telegram_webhook_secret,
+        settings.sandbase_api_key,
         settings.coarena_api_key,
         settings.cloudflare_api_token,
         settings.gemini_api_key,
+        settings.groq_api_key,
+        settings.codiv_api_key,
         settings.elevenlabs_api_key,
         settings.openai_api_key,
         settings.whatsapp_access_token,
         settings.whatsapp_app_secret,
+        settings.console_auth_token,
+        settings.cron_secret,
+        settings.dashboard_jwt_secret,
         settings.langfuse_secret_key,
     ]
     for item in candidates:

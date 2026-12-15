@@ -8,6 +8,7 @@ import hashlib
 import html
 import json
 import logging
+import re
 import sqlite3
 import threading
 import uuid
@@ -62,31 +63,127 @@ class TelegramConflictError(TelegramApiError):
     """Raised on 409 Conflict (another poller or webhook active)."""
 
 
+_HTML_TAG_RE = re.compile(r"<(/?)([a-zA-Z0-9_-]+)(?:\s[^>]*)?>")
+_VOID_HTML_TAGS = frozenset({"br", "hr", "img"})
+
+
+def _truncate_html(text: str, max_len: int = 4096) -> str:
+    """Truncate HTML safely without cutting mid-tag/entity and close any open tags."""
+    if len(text) <= max_len:
+        return text
+    cut = max_len
+    last_lt = text.rfind("<", 0, cut)
+    last_gt = text.rfind(">", 0, cut)
+    if last_lt > last_gt:
+        cut = last_lt
+    last_amp = text.rfind("&", 0, cut)
+    last_semi = text.rfind(";", 0, cut)
+    if last_amp > last_semi and (cut - last_amp) <= 10:
+        cut = last_amp
+    snippet = text[:cut].rstrip()
+    open_stack: list[str] = []
+    for m in _HTML_TAG_RE.finditer(snippet):
+        is_close, tag = bool(m.group(1)), m.group(2).lower()
+        if tag in _VOID_HTML_TAGS:
+            continue
+        if is_close:
+            if open_stack and open_stack[-1] == tag:
+                open_stack.pop()
+            elif tag in open_stack:
+                while open_stack and open_stack[-1] != tag:
+                    open_stack.pop()
+                if open_stack:
+                    open_stack.pop()
+        else:
+            open_stack.append(tag)
+    closing = "".join(f"</{t}>" for t in reversed(open_stack))
+    if len(snippet) + len(closing) > max_len:
+        trim = len(snippet) + len(closing) - max_len
+        snippet = snippet[: max(0, len(snippet) - trim)].rstrip()
+        last_lt = snippet.rfind("<")
+        last_gt = snippet.rfind(">")
+        if last_lt > last_gt:
+            snippet = snippet[:last_lt].rstrip()
+        open_stack = []
+        for m in _HTML_TAG_RE.finditer(snippet):
+            is_close, tag = bool(m.group(1)), m.group(2).lower()
+            if tag in _VOID_HTML_TAGS:
+                continue
+            if is_close:
+                if tag in open_stack:
+                    while open_stack and open_stack[-1] != tag:
+                        open_stack.pop()
+                    if open_stack:
+                        open_stack.pop()
+            else:
+                open_stack.append(tag)
+        closing = "".join(f"</{t}>" for t in reversed(open_stack))
+    return snippet + closing
+
+
+def _strip_html_tags(text: str) -> str:
+    """Convert Telegram HTML chunk back to plain text without double-escaping entities."""
+    return html.unescape(_HTML_TAG_RE.sub("", text))
+
+
 def split_telegram_text(text: str, max_len: int = 4096) -> list[str]:
-    """Split text into chunks of at most max_len characters without breaking lines mid-tag."""
+    """Split HTML text into <= max_len chunks with balanced paired tags across boundaries."""
     if len(text) <= max_len:
         return [text]
     chunks: list[str] = []
     remaining = text
+    carry_open: list[tuple[str, str]] = []
+
     while remaining:
-        if len(remaining) <= max_len:
-            chunks.append(remaining)
+        prefix = "".join(open_tag for _, open_tag in carry_open)
+        full = prefix + remaining
+        if len(full) <= max_len:
+            chunks.append(full)
             break
-        split_at = remaining.rfind("\n", 0, max_len)
+
+        budget = max(64, max_len - len(prefix) - 64)
+        split_at = remaining.rfind("\n", 0, budget)
         if split_at <= 0:
-            split_at = remaining.rfind(" ", 0, max_len)
+            split_at = remaining.rfind(" ", 0, budget)
         if split_at <= 0:
-            split_at = max_len
-        # Avoid splitting inside an HTML tag `<...>`
+            split_at = budget
+
         last_lt = remaining.rfind("<", 0, split_at)
         last_gt = remaining.rfind(">", 0, split_at)
         if last_lt > last_gt and last_lt > 0:
             split_at = last_lt
-        chunk = remaining[:split_at].rstrip()
-        if chunk:
-            chunks.append(chunk)
+        last_amp = remaining.rfind("&", 0, split_at)
+        last_semi = remaining.rfind(";", 0, split_at)
+        if last_amp > last_semi and last_amp > 0 and (split_at - last_amp) <= 10:
+            split_at = last_amp
+
+        body = remaining[:split_at].rstrip()
+        if not body:
+            body = remaining[:budget]
+            split_at = len(body)
+
+        stack = list(carry_open)
+        for m in _HTML_TAG_RE.finditer(body):
+            is_close, tag = bool(m.group(1)), m.group(2).lower()
+            if tag in _VOID_HTML_TAGS:
+                continue
+            if is_close:
+                for i in range(len(stack) - 1, -1, -1):
+                    if stack[i][0] == tag:
+                        del stack[i]
+                        break
+            else:
+                stack.append((tag, m.group(0)))
+
+        closing = "".join(f"</{t}>" for t, _ in reversed(stack))
+        chunk = prefix + body + closing
+        if len(chunk) > max_len:
+            chunk = _truncate_html(chunk, max_len)
+        chunks.append(chunk)
+        carry_open = stack
         remaining = remaining[split_at:].lstrip("\n")
-    return chunks or [text[:max_len]]
+
+    return chunks or [_truncate_html(text, max_len)]
 
 
 def _chat_hash(chat_id: str, salt: str) -> str:
@@ -105,7 +202,32 @@ class TelegramBackend:
         self.transport = transport if transport is not None else get_telegram_transport()
         self.db_path = settings.sqlite_db_file
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._http_client: httpx.AsyncClient | None = None
+        self._http_loop: asyncio.AbstractEventLoop | None = None
         self._init_schema()
+
+    def _get_http_client(self, timeout_sec: float) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if (
+            self._http_client is None
+            or self._http_client.is_closed
+            or self._http_loop is not loop
+        ):
+            kwargs: dict[str, Any] = {
+                "timeout": httpx.Timeout(timeout_sec, connect=min(timeout_sec, 10.0)),
+                "limits": httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            }
+            if self.transport is not None:
+                kwargs["transport"] = self.transport
+            self._http_client = httpx.AsyncClient(**kwargs)
+            self._http_loop = loop
+        return self._http_client
+
+    async def aclose(self) -> None:
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+        self._http_client = None
+        self._http_loop = None
 
     def _connect(self) -> sqlite3.Connection:
         return connect_sqlite(self.db_path)
@@ -160,8 +282,15 @@ class TelegramBackend:
         files: dict[str, Any] | None = None,
         timeout_sec: float = 15.0,
         max_retries: int = 2,
+        idempotent: bool = False,
     ) -> Any:
-        """Execute a Telegram Bot API request with 429 retry_after handling and token redaction."""
+        """Execute a Telegram Bot API request with safe retry rules and token redaction.
+
+        Mutating calls (``idempotent=False``) only retry errors that prove Telegram never
+        executed the request (``ConnectError``/``ConnectTimeout``/``PoolTimeout`` and HTTP 429).
+        Ambiguous errors (``ReadTimeout``, ``WriteTimeout``, ``RemoteProtocolError``, HTTP 5xx)
+        are retried only when ``idempotent=True``.
+        """
         if not self._has_token():
             raise TelegramApiError("TELEGRAM_BOT_TOKEN is not configured")
 
@@ -170,23 +299,39 @@ class TelegramBackend:
         net_attempt = 0
         while True:
             try:
-                async with httpx.AsyncClient(**self._client_kwargs(timeout_sec)) as client:
-                    if files is not None:
-                        resp = await client.post(url, data=data or {}, files=files)
-                    elif json_payload is not None:
-                        resp = await client.post(url, json=json_payload)
-                    else:
-                        resp = await client.post(url, json={})
-            except httpx.HTTPError as exc:
-                # Serverless egress to Telegram drops now and then: retry before giving up, so a
-                # customer message or invoice is not silently downgraded to the local mirror.
-                if net_attempt < 2:
+                client = self._get_http_client(timeout_sec)
+                if files is not None:
+                    resp = await client.post(
+                        url, data=data or {}, files=files, timeout=timeout_sec
+                    )
+                elif json_payload is not None:
+                    resp = await client.post(url, json=json_payload, timeout=timeout_sec)
+                else:
+                    resp = await client.post(url, json={}, timeout=timeout_sec)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                if net_attempt < max_retries:
                     net_attempt += 1
                     logger.warning(
-                        "Telegram transport error on %s (%s); retry %d/2",
+                        "Telegram connect error on %s (%s); retry %d/%d",
                         method,
                         type(exc).__name__,
                         net_attempt,
+                        max_retries,
+                    )
+                    await asyncio.sleep(0.6 * net_attempt)
+                    continue
+                raise TelegramApiError(
+                    f"Telegram HTTP transport error on {method}: {type(exc).__name__} {exc}"
+                ) from exc
+            except httpx.HTTPError as exc:
+                if idempotent and net_attempt < max_retries:
+                    net_attempt += 1
+                    logger.warning(
+                        "Telegram transport error on idempotent %s (%s); retry %d/%d",
+                        method,
+                        type(exc).__name__,
+                        net_attempt,
+                        max_retries,
                     )
                     await asyncio.sleep(0.6 * net_attempt)
                     continue
@@ -205,6 +350,20 @@ class TelegramBackend:
                     retry_after = 1.0
                 wait_sec = max(0.05, min(retry_after, 10.0))
                 logger.warning("Telegram 429 on %s; sleeping %.2fs", method, wait_sec)
+                await asyncio.sleep(wait_sec)
+                attempt += 1
+                continue
+
+            if 500 <= resp.status_code < 600 and idempotent and attempt < max_retries:
+                wait_sec = 0.6 * (attempt + 1)
+                logger.warning(
+                    "Telegram %d on idempotent %s; retrying in %.2fs (%d/%d)",
+                    resp.status_code,
+                    method,
+                    wait_sec,
+                    attempt + 1,
+                    max_retries,
+                )
                 await asyncio.sleep(wait_sec)
                 attempt += 1
                 continue
@@ -232,11 +391,11 @@ class TelegramBackend:
             return payload.get("result")
 
     async def get_me(self) -> dict[str, Any]:
-        res = await self.api_call("getMe", timeout_sec=10.0)
+        res = await self.api_call("getMe", timeout_sec=10.0, idempotent=True)
         return dict(res or {})
 
     async def get_webhook_info(self) -> dict[str, Any]:
-        res = await self.api_call("getWebhookInfo", timeout_sec=10.0)
+        res = await self.api_call("getWebhookInfo", timeout_sec=10.0, idempotent=True)
         return dict(res or {})
 
     async def delete_webhook(self, drop_pending_updates: bool = False) -> bool:
@@ -244,6 +403,7 @@ class TelegramBackend:
             "deleteWebhook",
             json_payload={"drop_pending_updates": drop_pending_updates},
             timeout_sec=10.0,
+            idempotent=True,
         )
         return bool(res)
 
@@ -262,6 +422,7 @@ class TelegramBackend:
                 "allowed_updates": updates,
             },
             timeout_sec=10.0,
+            idempotent=True,
         )
         return bool(res)
 
@@ -282,6 +443,7 @@ class TelegramBackend:
             json_payload=payload,
             timeout_sec=float(timeout + 10),
             max_retries=1,
+            idempotent=True,
         )
         return list(res or [])
 
@@ -305,7 +467,7 @@ class TelegramBackend:
     ) -> tuple[bytes, str]:
         """Download Telegram media file by file_id without ever logging the token URL."""
         meta = await self.api_call(
-            "getFile", json_payload={"file_id": file_id}, timeout_sec=10.0
+            "getFile", json_payload={"file_id": file_id}, timeout_sec=10.0, idempotent=True
         )
         if not isinstance(meta, dict) or not meta.get("file_path"):
             raise TelegramApiError("Telegram getFile did not return file_path")
@@ -317,10 +479,10 @@ class TelegramBackend:
         file_path = str(meta["file_path"])
         url = self._file_url(file_path)
         try:
-            async with httpx.AsyncClient(**self._client_kwargs(20.0)) as client:
-                resp = await client.get(url)
-                resp.raise_for_status()
-                content = resp.content
+            client = self._get_http_client(20.0)
+            resp = await client.get(url, timeout=20.0)
+            resp.raise_for_status()
+            content = resp.content
         except httpx.HTTPError as exc:
             raise TelegramApiError(f"Telegram file download failed: {exc}") from exc
         if len(content) > max_bytes:
@@ -329,6 +491,21 @@ class TelegramBackend:
             )
         filename = Path(file_path).name or "voice.ogg"
         return content, filename
+
+    def _outbox_salt(self) -> str:
+        env_salt = (self.settings.pseudonym_salt or "").strip()
+        if env_salt:
+            return env_salt
+        with contextlib.closing(self._connect()) as conn:
+            try:
+                row = conn.execute(
+                    "SELECT value FROM runtime_kv WHERE key = 'server_pseudonym_salt'"
+                ).fetchone()
+                if row and row["value"]:
+                    return str(row["value"])
+            except sqlite3.Error:
+                pass
+        return "microcraft-outbox"
 
     def _record_outbox(
         self,
@@ -342,7 +519,7 @@ class TelegramBackend:
         status: str,
     ) -> str:
         now_iso = datetime.now(UTC).isoformat()
-        c_hash = _chat_hash(chat_id, self.settings.pseudonym_salt or "microcraft-outbox")
+        c_hash = _chat_hash(chat_id, self._outbox_salt())
         with contextlib.closing(self._connect()) as conn:
             conn.execute(
                 """
@@ -389,13 +566,24 @@ class TelegramBackend:
                 try:
                     res = await self.api_call("sendMessage", json_payload=payload)
                 except TelegramApiError as exc:
-                    # Fallback to escaped text if Telegram rejects malformed HTML
+                    # Fallback to plain text (without double-escaping HTML entities) on 400 parse error.
                     if exc.status_code == 400 and req.parse_mode == "HTML":
-                        safe_payload = dict(payload)
-                        safe_payload["text"] = html.escape(chunk)
-                        res = await self.api_call("sendMessage", json_payload=safe_payload)
+                        safe_payload = {
+                            k: v for k, v in payload.items() if k != "parse_mode"
+                        }
+                        safe_payload["text"] = _strip_html_tags(chunk)[:4096]
+                        try:
+                            res = await self.api_call("sendMessage", json_payload=safe_payload)
+                        except TelegramApiError as inner_exc:
+                            if not self.settings.local_fallback:
+                                raise
+                            logger.warning(
+                                "Telegram sendMessage plain retry failed (%s); falling back to mirror",
+                                inner_exc,
+                            )
+                            res = None
                     elif self.settings.local_fallback:
-                        logger.warning("Telegram sendMessage failed (%s); using mirror", exc)
+                        logger.warning("Telegram sendMessage failed (%s); falling back to mirror", exc)
                         res = None
                     else:
                         raise
@@ -404,10 +592,15 @@ class TelegramBackend:
                     backend = "telegram_bot_api"
                     status = "sent"
                 else:
+                    logger.warning(
+                        "Telegram sendMessage downgraded to local mirror for thread=%s",
+                        req.thread_id,
+                    )
                     last_msg_id = f"mirror-tg-{uuid.uuid4().hex[:12]}"
                     backend = "telegram_mirror"
                     status = "queued_mirror"
             elif self.settings.local_fallback:
+                logger.debug("TELEGRAM_BOT_TOKEN absent; queuing message in local mirror.")
                 last_msg_id = f"mirror-tg-{uuid.uuid4().hex[:12]}"
                 backend = "telegram_mirror"
                 status = "queued_mirror"
@@ -507,7 +700,7 @@ class TelegramBackend:
                 if len(cb.encode("utf-8")) > 64:
                     raise ValueError(f"Telegram callback_data exceeds 64 bytes: {cb}")
 
-        body_html = req.body_html[:4096]
+        body_html = _truncate_html(req.body_html, 4096)
         payload = {
             "chat_id": req.chat_id,
             "text": body_html,
@@ -559,7 +752,7 @@ class TelegramBackend:
     async def finalize_approval_card(
         self, req: FinalizeTelegramCardRequest
     ) -> SendTelegramMessageResponse:
-        updated_html = req.updated_html[:4096]
+        updated_html = _truncate_html(req.updated_html, 4096)
         if self._has_token() and not str(req.message_id).startswith("mirror-"):
             try:
                 await self.api_call(
@@ -587,7 +780,7 @@ class TelegramBackend:
             raise RuntimeError("TELEGRAM_BOT_TOKEN missing and LOCAL_FALLBACK=false")
 
         dispatched_at = self._record_outbox(
-            message_id=f"final-{req.message_id}",
+            message_id=f"final-{req.message_id}-{uuid.uuid4().hex[:6]}",
             thread_id=req.thread_id,
             chat_id=req.chat_id,
             message_type="card_finalized",
@@ -617,6 +810,7 @@ class TelegramBackend:
                     },
                     timeout_sec=10.0,
                     max_retries=1,
+                    idempotent=True,
                 )
                 return SendTelegramMessageResponse(
                     message_id=req.callback_query_id,
@@ -672,13 +866,16 @@ _CACHE_LOCK = threading.Lock()
 def _backend() -> TelegramBackend:
     s = get_active_settings()
     transport = get_telegram_transport()
+    if transport is not None:
+        # Never cache ephemeral/mock transports by id(transport) to avoid reuse collisions.
+        return TelegramBackend(s, transport=transport)
+    token_hash = hashlib.sha256((s.telegram_bot_token or "").encode("utf-8")).hexdigest()[:16]
     key = (
         str(s.sqlite_db_path),
         s.database_url,
-        s.telegram_bot_token,
+        token_hash,
         s.telegram_api_base_url,
         s.local_fallback,
-        id(transport),
     )
     backend = _BACKEND_CACHE.get(key)
     if backend is None:
@@ -687,7 +884,7 @@ def _backend() -> TelegramBackend:
             if backend is None:
                 if len(_BACKEND_CACHE) > 32:
                     _BACKEND_CACHE.clear()
-                backend = TelegramBackend(s, transport=transport)
+                backend = TelegramBackend(s, transport=None)
                 _BACKEND_CACHE[key] = backend
     return backend
 

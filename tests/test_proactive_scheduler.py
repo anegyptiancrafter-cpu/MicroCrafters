@@ -99,9 +99,14 @@ async def test_deposit_followup_2h_delay_hitl_and_approval(tmp_path: Path, monke
     engine = MicroCraftWorkflowEngine(settings)
     await engine.startup()
     try:
+        from src.channels.privacy import PseudonymService
+
+        user_ref, tg_thread_id = PseudonymService(engine.nodes.ledger, settings).resolve_identity(
+            "telegram", "cust-chat-101"
+        )
         echo = await engine.process_message(
-            thread_id="fu-order-1",
-            customer_phone="0790000010",
+            thread_id=tg_thread_id,
+            customer_phone=user_ref,
             customer_name="أم لين",
             text="بدي ٢ صينية كنافة ناعمة بكرا ٥ العصر استلام من المطبخ",
             channel="telegram",
@@ -109,8 +114,8 @@ async def test_deposit_followup_2h_delay_hitl_and_approval(tmp_path: Path, monke
         )
         assert echo["interrupted"] is False
         res = await engine.process_message(
-            thread_id="fu-order-1",
-            customer_phone="0790000010",
+            thread_id=tg_thread_id,
+            customer_phone=user_ref,
             customer_name="أم لين",
             text="تأكيد",
             channel="telegram",

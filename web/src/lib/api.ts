@@ -43,7 +43,7 @@ export interface AuthResult { token: string; user: User }
 
 export interface OrderLine {
   item_id: string; name_ar: string; name_en: string; quantity: number; unit: string;
-  unit_price_jod: number; line_total_jod: number; inscription?: string | null; contains_allergens: string[];
+  unit_price_jod: number; line_total_jod: number; inscription?: string | null;
 }
 export interface Pricing {
   subtotal_jod: number; delivery_fee_jod: number; total_jod: number;
@@ -60,12 +60,12 @@ export interface ApprovalCard {
   lines: OrderLine[]; pricing: Pricing | null;
   inventory: { sufficient: boolean; shortages: IngredientNeed[]; procurement_cost_jod: number } | null;
   oven_slot: { slot_start: string; slot_end: string; available: boolean; conflict_reason: string | null } | null;
-  allergy_warning: string | null; notes: string | null; created_at: string;
+  notes: string | null; created_at: string;
 }
 export interface Order {
   order_id: string; customer_name: string; status: string; delivery_mode: string;
   delivery_zone: string | null; slot_start: string | null; lines: OrderLine[]; pricing: Pricing;
-  invoice_url: string | null; created_at: string; allergy_warning: string | null;
+  invoice_url: string | null; created_at: string;
 }
 export interface OvenBooking {
   event_id: string; order_id: string; customer_name: string; slot_start: string; slot_end: string;
@@ -110,6 +110,17 @@ export const api = {
   telegramLink: () => request<{ code: string; bot_username: string | null; url: string | null }>('/api/dashboard/telegram-link'),
   completeOrder: (id: string) =>
     request<Order>(`/api/dashboard/orders/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
+  invoicePdf: async (id: string): Promise<Blob> => {
+    const headers = new Headers();
+    const token = tokenStore.get();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const res = await fetch(`/api/dashboard/orders/${encodeURIComponent(id)}/invoice`, {
+      cache: 'no-store',
+      headers,
+    });
+    if (!res.ok) throw new ApiError(res.status, `http_${res.status}`);
+    return res.blob();
+  },
   resendInvoice: (id: string) =>
     request<{ status: string }>(`/api/dashboard/orders/${encodeURIComponent(id)}/resend-invoice`, { method: 'POST' }),
   oven: () => request<OvenBooking[]>('/api/dashboard/oven'),

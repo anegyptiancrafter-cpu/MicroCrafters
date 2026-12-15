@@ -62,10 +62,18 @@
     }
   }
 
-  function withConsoleToken(url) {
-    const token = consoleToken();
-    if (!token) return url;
-    return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+  async function openInvoicePdf(url, filename) {
+    const res = await apiFetch(url);
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename || "invoice.pdf";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 10000);
   }
 
   async function apiFetch(input, init = {}) {
@@ -134,36 +142,59 @@
 
   function connectSse(threadId) {
     if (traceSource) {
-      traceSource.close();
+      if (typeof traceSource.abort === "function") traceSource.abort();
+      else if (typeof traceSource.close === "function") traceSource.close();
       traceSource = null;
     }
     if (els.sseLiveBox) {
       els.sseLiveBox.innerHTML = "";
     }
-    if (!window.EventSource) return;
-    try {
-      traceSource = new EventSource(withConsoleToken(`/api/trace/${encodeURIComponent(threadId)}`));
-      const eventTypes = [
-        "route_selected",
-        "tool_called",
-        "tool_result",
-        "hitl_dispatched",
-        "dry_run_report",
-        "watchdog_stop",
-        "verification_done",
-      ];
-      eventTypes.forEach((evName) => {
-        traceSource.addEventListener(evName, (msg) => {
-          try {
-            appendSseLine(JSON.parse(msg.data));
-          } catch {
-            // Ignore malformed SSE event payload
+    if (!window.fetch || !window.AbortController || !window.TextDecoder) return;
+    const ctrl = new AbortController();
+    traceSource = ctrl;
+    const headers = {};
+    const token = consoleToken();
+    if (token) headers["X-Console-Token"] = token;
+    const allowedEvents = new Set([
+      "route_selected",
+      "tool_called",
+      "tool_result",
+      "hitl_dispatched",
+      "dry_run_report",
+      "watchdog_stop",
+      "verification_done",
+    ]);
+    fetch(`/api/trace/${encodeURIComponent(threadId)}`, { headers, signal: ctrl.signal })
+      .then(async (res) => {
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+          for (const frame of frames) {
+            let evName = "message";
+            const dataLines = [];
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (!allowedEvents.has(evName) || !dataLines.length) continue;
+            try {
+              appendSseLine(JSON.parse(dataLines.join("\n")));
+            } catch {
+              // Ignore malformed SSE event payload
+            }
           }
-        });
+        }
+      })
+      .catch(() => {
+        // SSE aborted or optional fallback
       });
-    } catch {
-      // SSE optional fallback
-    }
   }
 
   function resetTraceBoxes() {
@@ -301,7 +332,7 @@
           if (activeTab === "orders") {
             const total = it.pricing ? `${Number(it.pricing.total_jod).toFixed(2)} JOD` : "—";
             const invBtn = it.invoice_path
-              ? ` · <a href="${escapeHtml(withConsoleToken(`/api/invoices/${encodeURIComponent(it.order_id)}.pdf`))}" target="_blank" rel="noopener" referrerpolicy="no-referrer">Invoice PDF</a>`
+              ? ` · <button type="button" class="btn btn-xs" data-pdf-url="${escapeHtml(`/api/invoices/${encodeURIComponent(it.order_id)}.pdf`)}" data-pdf-name="${escapeHtml(`${it.order_id}.pdf`)}">Invoice PDF</button>`
               : "";
             return `<div class="record-item"><strong>${escapeHtml(it.order_id)}</strong> — ${escapeHtml(it.customer_name)} <span class="tag tag-neutral">${escapeHtml(it.status)}</span> · ${escapeHtml(total)}${invBtn}</div>`;
           }
@@ -317,6 +348,11 @@
           return `<div class="record-item"><strong>${escapeHtml(it.message_type)}</strong> → ${escapeHtml(it.to_phone)} [${escapeHtml(it.backend)}] <code>${escapeHtml(it.message_id)}</code></div>`;
         })
         .join("");
+      els.recordsContent.querySelectorAll("[data-pdf-url]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          void openInvoicePdf(btn.getAttribute("data-pdf-url"), btn.getAttribute("data-pdf-name"));
+        });
+      });
     } catch {
       els.recordsContent.innerHTML = '<div class="muted" style="padding:12px 0;">Failed to load records.</div>';
     }
@@ -434,8 +470,14 @@
       els.invoiceLinkBox.classList.remove("hidden");
       els.invoiceLinkBox.innerHTML = `
         <span>Invoice generated (${escapeHtml(res.invoice_result.file_size_bytes)} B)</span>
-        <a class="btn btn-primary btn-xs" href="${escapeHtml(withConsoleToken(safePdf))}" target="_blank" rel="noopener" referrerpolicy="no-referrer">Open PDF</a>
+        <button type="button" class="btn btn-primary btn-xs" id="openInvoicePdfBtn">Open PDF</button>
       `;
+      const btn = document.getElementById("openInvoicePdfBtn");
+      if (btn) {
+        btn.addEventListener("click", () => {
+          void openInvoicePdf(safePdf, safePdf.split("/").pop());
+        });
+      }
     } else {
       els.invoiceLinkBox.classList.add("hidden");
     }

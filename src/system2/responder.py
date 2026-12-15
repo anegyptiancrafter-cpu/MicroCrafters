@@ -954,6 +954,15 @@ class System2Responder:
         )
         order_ref = display_order_ref(card.existing_order_id or card.approval_id)
         slot_txt = format_slot_display(slot_str, lang=lang)
+        safe_invoice_url = (
+            None
+            if (
+                card.channel == "telegram"
+                and invoice_url
+                and not str(invoice_url).startswith(("http://", "https://"))
+            )
+            else invoice_url
+        )
         if lang == "en":
             blocks = [f"Order {order_ref} is confirmed.", f"Total: {total:.2f} JOD"]
             if deposit > 0:
@@ -962,8 +971,8 @@ class System2Responder:
                 blocks.append(f"Time: {slot_txt}")
             if decision.edited_notes:
                 blocks.append(f"Note: {decision.edited_notes}")
-            if invoice_url:
-                blocks.append(f"Invoice: {invoice_url}")
+            if safe_invoice_url:
+                blocks.append(f"Invoice: {safe_invoice_url}")
         else:
             blocks = ["تم تأكيد طلبك.", f"رقم الطلب: {order_ref}", f"المجموع: {total:.2f} د.أ"]
             if deposit > 0:
@@ -972,8 +981,8 @@ class System2Responder:
                 blocks.append(f"الموعد: {slot_txt}")
             if decision.edited_notes:
                 blocks.append(f"ملاحظة: {decision.edited_notes}")
-            if invoice_url:
-                blocks.append(f"الفاتورة: {invoice_url}")
+            if safe_invoice_url:
+                blocks.append(f"الفاتورة: {safe_invoice_url}")
         fallback_reply = "\n\n".join(blocks)
 
         facts = {
@@ -985,7 +994,7 @@ class System2Responder:
             "deposit_required_jod": f"{deposit:.2f}",
             "scheduled_slot": slot_str,
             "owner_notes": decision.edited_notes or "",
-            "invoice_pdf_url": invoice_url or "",
+            "invoice_pdf_url": safe_invoice_url or "",
             "style": (
                 "Calm short lines with blank space between sections. "
                 "No pipes, no bullets, no heavy brackets. Show order_ref only."

@@ -166,13 +166,14 @@ def render_telegram_approval_card_html(card: OwnerApprovalCard) -> str:
     return rendered[:TELEGRAM_MAX_CARD_CHARS]
 
 
-def telegram_card_keyboard(approval_id: str) -> list[list[dict[str, str]]]:
+def telegram_card_keyboard(
+    approval_id: str, *, allow_edit: bool = True
+) -> list[list[dict[str, str]]]:
     """Return Telegram inline keyboard ensuring every callback_data <= 64 bytes."""
-    buttons = [
-        {"text": "✅ اعتماد", "callback_data": f"hitl:{approval_id}:a"},
-        {"text": "✏️ تعديل", "callback_data": f"hitl:{approval_id}:e"},
-        {"text": "❌ رفض", "callback_data": f"hitl:{approval_id}:r"},
-    ]
+    buttons = [{"text": "✅ اعتماد", "callback_data": f"hitl:{approval_id}:a"}]
+    if allow_edit:
+        buttons.append({"text": "✏️ تعديل", "callback_data": f"hitl:{approval_id}:e"})
+    buttons.append({"text": "❌ رفض", "callback_data": f"hitl:{approval_id}:r"})
     for btn in buttons:
         if len(btn["callback_data"].encode("utf-8")) > 64:
             raise ValueError(f"callback_data exceeds 64 bytes: {btn['callback_data']}")
@@ -195,9 +196,15 @@ def render_finalized_card_html(
     return base[: TELEGRAM_MAX_CARD_CHARS - len(stamp) - 4] + "..." + stamp
 
 
-def parse_telegram_edit_reply(text: str, card: OwnerApprovalCard) -> OwnerDecision:
+def parse_telegram_edit_reply(
+    text: str, card: OwnerApprovalCard, *, timezone_name: str = "Asia/Amman"
+) -> OwnerDecision:
     """Parse an owner's ForceReply edit message into a typed OwnerDecision."""
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
     raw = text.strip()
+    raw_lower = raw.lower()
     total_val: float | None = None
     deposit_val: float | None = None
     slot_val: str | None = None
@@ -209,14 +216,35 @@ def parse_telegram_edit_reply(text: str, card: OwnerApprovalCard) -> OwnerDecisi
     dep_m = re.search(r"(?:عربون|deposit)\s*[:=]?\s*(\d+(?:\.\d+)?)", raw, re.IGNORECASE)
     if dep_m:
         deposit_val = float(dep_m.group(1))
+    effective_total = (
+        total_val
+        if total_val is not None
+        else (card.pricing.total_jod if card.pricing is not None else None)
+    )
+    if deposit_val is not None and effective_total is not None and deposit_val > effective_total:
+        raise ValueError(
+            f"deposit_exceeds_total: العربون ({deposit_val:.2f}) أكبر من الإجمالي ({effective_total:.2f})"
+        )
     slot_m = re.search(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})", raw)
     if slot_m:
         slot_val = slot_m.group(1).replace(" ", "T")
-        if "+03:00" not in slot_val and "+02:00" not in slot_val:
-            slot_val += "+03:00"
-    if any(w in raw for w in ["استلام", "pickup"]):
+        try:
+            parsed_dt = datetime.fromisoformat(slot_val)
+            if parsed_dt.tzinfo is None:
+                try:
+                    tz = ZoneInfo(timezone_name)
+                except ZoneInfoNotFoundError:
+                    tz = timezone(timedelta(hours=3))
+                parsed_dt = parsed_dt.replace(tzinfo=tz)
+            slot_val = parsed_dt.isoformat()
+        except ValueError:
+            pass
+    if any(
+        neg in raw_lower
+        for neg in ("بدون توصيل", "بلا توصيل", "no delivery", "without delivery", "استلام", "pickup")
+    ):
         delivery_val = "pickup"
-    elif any(w in raw for w in ["توصيل", "delivery"]):
+    elif any(w in raw_lower for w in ("توصيل", "delivery")):
         delivery_val = "delivery"
 
     return OwnerDecision(

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from src.audit.ledger import AuditLedger
 from src.config import Settings
+from src.tenancy import current_tenant
 
 
 class PseudonymService:
@@ -116,8 +117,15 @@ class PseudonymService:
     def is_verified_owner(self, channel: str, raw_sender_id: str) -> bool:
         """Verify whether the raw sender ID belongs to the configured owner (or DEMO_MODE owner)."""
         if channel == "telegram":
+            tenant = current_tenant()
+            bound_owner = (self.ledger.get_runtime_kv("owner_telegram_chat_id") or "").strip()
+            if bound_owner and hmac.compare_digest(raw_sender_id, bound_owner):
+                return True
+            if tenant is not None:
+                # Isolated bakery tenants never inherit the global OWNER_TELEGRAM_CHAT_ID.
+                return False
             owner_id = (self.settings.owner_telegram_chat_id or "").strip()
-            if owner_id and raw_sender_id == owner_id:
+            if owner_id and hmac.compare_digest(raw_sender_id, owner_id):
                 return True
             if self.settings.demo_mode:
                 lkey = self._lookup_key(channel, raw_sender_id)
@@ -134,7 +142,12 @@ class PseudonymService:
         return False
 
     def resolve_owner_telegram_chat_id(self) -> str:
-        """Return target Telegram chat_id for Owner cards (configured or demo-elevated)."""
+        """Return target Telegram chat_id for Owner cards (tenant-bound, global only for shared space)."""
+        bound = (self.ledger.get_runtime_kv("owner_telegram_chat_id") or "").strip()
+        if bound:
+            return bound
+        if current_tenant() is not None:
+            return ""
         configured = (self.settings.owner_telegram_chat_id or "").strip()
         if configured:
             return configured
@@ -171,10 +184,15 @@ class PseudonymService:
     def check_rate_limit(self, channel: str, raw_chat_id: str) -> bool:
         """Enforce per-chat sliding rate limit using lookup_key hash."""
         lkey = self._lookup_key(channel, raw_chat_id)
+        limit = (
+            self.settings.telegram_rate_limit_per_min
+            if channel == "telegram"
+            else max(self.settings.telegram_rate_limit_per_min, 60)
+        )
         return self.ledger.check_and_record_rate_limit(
             channel=channel,
             chat_hash=lkey,
-            limit_per_min=self.settings.telegram_rate_limit_per_min,
+            limit_per_min=limit,
         )
 
     def forget_user(self, channel: str, raw_chat_id: str) -> str | None:

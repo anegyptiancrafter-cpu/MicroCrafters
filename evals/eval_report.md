@@ -3,6 +3,7 @@
 - **Timestamp (UTC):** 2026-12-11T22:02:38.171712+00:00
 - **Dataset:** `data/synthetic/eval_dataset_200.jsonl` (200 rows, 86 unique user messages; synthetic, 0 real PII)
 - **System 1 Backend:** `arabic_rule_router`
+- **Status Note (2026-12-15):** Historical snapshot from 2026-12-11 (pre-remediation). The allergy gate and legacy `SYSTEM1_BACKEND` naming reflect that prior snapshot; `DEPOSIT_ENABLED = False` and allergy fields have since been removed from runtime/dashboard APIs. Re-run `evals/run_eval.py` against updated datasets for current metrics.
 
 ## Release Gates
 | Gate | Measured | Target | Status |

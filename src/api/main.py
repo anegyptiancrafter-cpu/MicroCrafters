@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from contracts.schemas import InboundMessage, OwnerDecision
 from src.channels.base import handle_inbound, resume_hitl_decision
 from src.channels.registry import ChannelRegistry
-from src.channels.telegram import TelegramAdapter, TelegramPoller
+from src.channels.telegram import TelegramAdapter, TelegramPoller, run_approval_reminder_sweep
 from src.channels.whatsapp import WhatsAppAdapter, wa_audio_filename
 from src.config import PROJECT_ROOT, Settings, get_active_settings, set_active_settings
 from src.graph.workflow import MicroCraftWorkflowEngine
@@ -170,11 +170,6 @@ def create_app(
             authorization = request.headers.get("Authorization", "").strip()
             if authorization.lower().startswith("bearer "):
                 provided = authorization[7:].strip()
-        if not provided and (
-            request.url.path.startswith("/api/trace/")
-            or request.url.path.startswith("/api/invoices/")
-        ):
-            provided = (request.query_params.get("token") or "").strip()
         return bool(provided) and hmac.compare_digest(provided, configured)
 
     @application.middleware("http")
@@ -392,7 +387,18 @@ def create_app(
     ) -> dict[str, Any]:
         eng = _engine(request)
         tid = thread_id or f"console-{uuid.uuid4().hex[:10]}"
-        raw_bytes = await audio_file.read()
+        max_audio_bytes = 8 * 1024 * 1024  # 8 MiB cap for console uploads
+        chunks: list[bytes] = []
+        total_bytes = 0
+        while True:
+            chunk = await audio_file.read(65536)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_audio_bytes:
+                raise HTTPException(status_code=413, detail="Audio file exceeds 8 MB limit")
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
         audio_b64 = base64.b64encode(raw_bytes).decode("ascii")
         inbound = InboundMessage(
             channel="console",
@@ -516,7 +522,9 @@ def create_app(
         provided = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         if not secret or not hmac.compare_digest(provided, secret):
             raise HTTPException(status_code=401, detail="Invalid cron secret")
-        return await request.app.state.scheduler.run_tick()
+        sched_res = await request.app.state.scheduler.run_tick()
+        reminder_res = await run_approval_reminder_sweep(request.app.state.engine, settings)
+        return {**sched_res, "approval_reminders": reminder_res}
 
     @application.post("/api/scheduler/tick")
     async def scheduler_tick(request: Request) -> dict[str, Any]:
@@ -585,7 +593,22 @@ def create_app(
         if not expected_secret or not hmac.compare_digest(provided_secret, expected_secret):
             raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret token")
 
-        raw_body = await request.body()
+        max_webhook_bytes = 1_048_576  # 1 MiB cap to guard memory against oversized bodies
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > max_webhook_bytes:
+                    raise HTTPException(status_code=413, detail="Telegram webhook payload too large")
+            except ValueError:
+                pass
+        chunks: list[bytes] = []
+        total_read = 0
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_webhook_bytes:
+                raise HTTPException(status_code=413, detail="Telegram webhook payload too large")
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
         try:
             update = json.loads(raw_body.decode("utf-8"))
         except Exception as exc:

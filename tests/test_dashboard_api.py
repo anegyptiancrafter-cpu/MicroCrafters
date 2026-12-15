@@ -113,8 +113,15 @@ def test_order_through_dashboard_chat_then_approve(tmp_path: Path) -> None:
         orders = client.get("/api/dashboard/orders", headers=headers).json()
         mine = next(o for o in orders if o["order_id"] == card["approval_id"])
         assert mine["status"] == "confirmed" and mine["invoice_url"]
-        pdf = client.get(mine["invoice_url"], headers={"X-Console-Token": "console-secret"})
+        # Dashboard invoice URL is JWT + tenant-scoped (console token alone is rejected).
+        assert (
+            client.get(mine["invoice_url"], headers={"X-Console-Token": "console-secret"}).status_code
+            == 401
+        )
+        pdf = client.get(mine["invoice_url"], headers=headers)
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+        other_headers = _auth(client, email="other@example.com")
+        assert client.get(mine["invoice_url"], headers=other_headers).status_code == 404
         assert client.get("/api/dashboard/oven", headers=headers).json()[0]["order_id"] == card["approval_id"]
         assert client.get("/api/dashboard/summary", headers=headers).json()["pending_approvals"] == 0
 
