@@ -134,6 +134,20 @@ class CalendarBackend:
         event_id = f"CAL-{req.order_id}"
         backend = "sqlite_local_mirror"
         calendar_link = f"/api/calendar/events/{event_id}"
+        summary_text = req.summary
+        description_text = req.description
+        if req.force_override:
+            if "[تجاوز سعة الفرن]" not in summary_text:
+                summary_text = f"{summary_text} [تجاوز سعة الفرن]"
+            override_note = (
+                "Over-capacity override approved explicitly by the bakery owner "
+                "(تجاوز سعة الفرن بموافقة صريحة من المالك)."
+            )
+            description_text = (
+                f"{description_text}\n{override_note}".strip()
+                if description_text
+                else override_note
+            )
 
         service = self._get_gcal_service()
         if service is not None:
@@ -147,8 +161,8 @@ class CalendarBackend:
                         calendarId=self.settings.google_calendar_id,
                         body={
                             "iCalUID": ical_uid,
-                            "summary": req.summary,
-                            "description": req.description,
+                            "summary": summary_text,
+                            "description": description_text,
                             "start": {
                                 "dateTime": req.slot_start,
                                 "timeZone": self.settings.timezone,
@@ -161,6 +175,7 @@ class CalendarBackend:
                                 "private": {
                                     "order_id": req.order_id,
                                     "tenant": current_tenant() or "default",
+                                    "force_override": "true" if req.force_override else "false",
                                 }
                             },
                         },
@@ -198,7 +213,7 @@ class CalendarBackend:
                     req.slot_start,
                     req.slot_end,
                     req.required_oven_units,
-                    req.summary,
+                    summary_text,
                     backend,
                     now_iso,
                 ),

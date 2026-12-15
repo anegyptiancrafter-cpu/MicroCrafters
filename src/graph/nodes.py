@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 import re
 import uuid
@@ -592,19 +593,24 @@ class MicroCraftNodes:
         }
 
         if stt_res.low_confidence_gate_triggered:
-            try:
-                reply = await asyncio.to_thread(
-                    self.s2_responder.format_low_confidence_stt_reply,
-                    raw_hint=raw_text or (state.get("transcript_hint") or ""),
-                )
-            except Exception as exc:  # noqa: BLE001
-                trace["responder_error"] = f"{type(exc).__name__}: {exc}"
-                reply = "الصوت غير واضح أو لم أتمكن من التقاطه جيداً. ممكن تعيد التسجيل أو تكتب طلبك بنص؟"
+            from src.senses.stt import is_likely_stt_hallucination
+
+            if not raw_text.strip() or is_likely_stt_hallucination(raw_text):
+                reply = "عفواً ما قدرت أسمع الصوت بوضوح 🎙️، ممكن تعيده بشكل أوضح أو تكتبه؟"
+            else:
+                try:
+                    reply = await asyncio.to_thread(
+                        self.s2_responder.format_low_confidence_stt_reply,
+                        raw_hint=raw_text or (state.get("transcript_hint") or ""),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    trace["responder_error"] = f"{type(exc).__name__}: {exc}"
+                    reply = "عفواً ما قدرت أسمع الصوت بوضوح 🎙️، ممكن تعيده بشكل أوضح أو تكتبه؟"
             dispatches = await self._maybe_send_whatsapp_reply(state, reply)
             return {
                 "run_id": run_id,
                 "turn_count": turn_count,
-                "raw_input_text": raw_text,
+                "raw_input_text": "",
                 "audio_bytes_b64": None,
                 "stt_result": stt_res.model_dump(),
                 "clarification_needed": True,
@@ -776,24 +782,31 @@ class MicroCraftNodes:
             catalog_items=[MenuCatalogItem.model_validate(i) for i in catalog_raw],
             delivery_zones=[DeliveryZone.model_validate(z) for z in zones_raw],
         )
-        matched_items = matcher.search_menu_for_inquiry(text, top_k=12)
-        matched_zones = matcher.search_zones_for_inquiry(text)
+        explicit_menu_browse = matcher.is_menu_browse_request(text)
+        matched_items = (
+            list(matcher.catalog)
+            if explicit_menu_browse
+            else matcher.search_menu_for_inquiry(text, top_k=12)
+        )
+        matched_zones = [] if explicit_menu_browse else matcher.search_zones_for_inquiry(text)
 
-        rag = self._menu_rag(matcher)
-        recent_user_turns = [
-            str(h.get("text", ""))
-            for h in (state.get("chat_history") or [])
-            if h.get("role") == "user"
-        ][-2:]
-        rag_result = rag.retrieve(" . ".join([*recent_user_turns, text]))
-        by_id = {i.item_id: i for i in matcher.catalog}
-        if not matched_items and not matcher.is_menu_browse_request(text):
-            matched_items = [
-                by_id[h.doc.doc_id] for h in rag_result.items if h.doc.doc_id in by_id
-            ]
-        knowledge = rag.knowledge_for(rag_result, [i.item_id for i in matched_items])
-        if matched_zones:
-            knowledge.pop("not_on_menu", None)
+        if explicit_menu_browse:
+            with contextlib.suppress(Exception):
+                self.ledger.delete_runtime_kv(f"last_rejected_draft:{state['thread_id']}")
+            knowledge: dict[str, Any] = {}
+        else:
+            rag = self._menu_rag(matcher)
+            # Retrieve against the CURRENT turn only so old order items (e.g. warbat) never
+            # bleed into an unrelated inquiry like "الـ menu كده لو سمحت".
+            rag_result = rag.retrieve(text)
+            by_id = {i.item_id: i for i in matcher.catalog}
+            if not matched_items:
+                matched_items = [
+                    by_id[h.doc.doc_id] for h in rag_result.items if h.doc.doc_id in by_id
+                ]
+            knowledge = rag.knowledge_for(rag_result, [i.item_id for i in matched_items])
+            if matched_zones:
+                knowledge.pop("not_on_menu", None)
         # A vague question that names no item or zone (typical of voice transcripts: "show me what
         # you have") gets the real menu instead of a generic free-text reply.
         leftover = [

@@ -485,6 +485,17 @@ async def _handle_inbound(
         if cmd == "/start":
             from src.tenancy import bakery_name_for_tenant, current_tenant
 
+            # Clear stale/completed/rejected thread context so /start gives a fresh slate
+            # (preserve an actively pending HITL card if one is awaiting owner action).
+            with contextlib.suppress(Exception):
+                engine.nodes.ledger.delete_runtime_kv(f"last_rejected_draft:{thread_id}")
+            pending_card = None
+            with contextlib.suppress(Exception):
+                pending_card = engine.nodes.ledger.get_pending_approval_for_thread(thread_id)
+            if pending_card is None:
+                with contextlib.suppress(Exception):
+                    await engine.clear_thread_draft(thread_id, raw_sender_id=message.chat_id)
+
             _t = current_tenant()
             shop = (
                 bakery_name_for_tenant(settings.sqlite_db_file, _t) if _t else None

@@ -70,12 +70,24 @@ def _format_evidence_lines(card: OwnerApprovalCard) -> list[str]:
         s = card.oven_slot
         slot_ref = s.customer_requested_at or s.requested_slot_start
         slot_txt = html.escape(slot_ref[:16].replace("T", " "))
-        avail_txt = "متاح" if s.available else "تعارض/بحاجة لترتيب"
+        avail_txt = "متاح" if s.available else "تعارض/مشغول"
         lines_out.append(
             f"<b>موعد الفرن:</b> {slot_txt} ({avail_txt}، {s.used_oven_units}+{s.required_oven_units}/{s.max_oven_units} وحدة)"
         )
-        if s.conflict_reason:
+        if card.slot_conflict or not s.available:
+            reason_txt = html.escape(card.slot_conflict_reason or s.conflict_reason or "الفرن ممتلئ في هذا الموعد")
+            lines_out.append(
+                f"⚠️ <b>الفرن مشغول في هذا الموعد</b> ({reason_txt}). "
+                "الضغط على «موافقة» يعني تجاوز السعة يدوياً، أو اضغط «تعديل» لنقل الموعد."
+            )
+        elif s.conflict_reason:
             lines_out.append(f"⚠️ <b>ملاحظة الموعد:</b> {html.escape(s.conflict_reason)}")
+    elif card.slot_conflict:
+        reason_txt = html.escape(card.slot_conflict_reason or "الفرن مشغول في هذا الموعد")
+        lines_out.append(
+            f"⚠️ <b>الفرن مشغول في هذا الموعد</b> ({reason_txt}). "
+            "الضغط على «موافقة» يعني تجاوز السعة يدوياً، أو اضغط «تعديل» لنقل الموعد."
+        )
 
     if card.inventory is not None and card.inventory.shortages:
         short_txt = "، ".join(

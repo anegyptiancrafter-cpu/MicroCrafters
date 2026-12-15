@@ -81,6 +81,13 @@ def _route_after_hitl(state: MicroCraftState) -> str:
     return "handle_rejected"
 
 
+def _route_after_execute(state: MicroCraftState) -> str:
+    rep = state.get("dry_run_report") or {}
+    if isinstance(rep, dict) and rep.get("soft_conflict") is True:
+        return "await_owner_decision"
+    return "end"
+
+
 def build_state_graph(nodes: MicroCraftNodes) -> StateGraph:
     """Construct WASLA's simplified StateGraph with strictly split replay-safe HITL nodes."""
     builder = StateGraph(MicroCraftState)
@@ -135,7 +142,11 @@ def build_state_graph(nodes: MicroCraftNodes) -> StateGraph:
         },
     )
     builder.add_edge("recompute_hitl_patch", "dispatch_approval_card")
-    builder.add_edge("execute_approved_writes", END)
+    builder.add_conditional_edges(
+        "execute_approved_writes",
+        _route_after_execute,
+        {"await_owner_decision": "await_owner_decision", "end": END},
+    )
     builder.add_edge("handle_rejected", END)
     return builder
 
@@ -275,8 +286,7 @@ class MicroCraftWorkflowEngine:
                 out = self._format_response(thread_id, values, interrupted=True)
                 out["blocked_pending_hitl"] = True
                 out["customer_reply"] = (
-                    "عندك طلب لسا بانتظار موافقة المالك. "
-                    "إذا بدك تعدله أو تلغيه، استخدم أزرار بطاقة الطلب أو اكتب /reset لتبدأ من جديد."
+                    "طلبك ما زال بانتظار موافقة المالك. إذا بدك تبدأ طلب جديد اكتب /reset."
                 )
                 return out
             await self._purge_checkpoints_unlocked(thread_id)

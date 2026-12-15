@@ -774,6 +774,51 @@ async def run_execute_approved_writes(
         payload=dry_run.model_dump(),
     )
     if not dry_run.passed:
+        import json as _json
+
+        only_capacity_conflict = bool(dry_run.errors) and all(
+            "Oven capacity" in e for e in dry_run.errors
+        )
+        err_summary = "; ".join(dry_run.errors)[:240]
+        if only_capacity_conflict and not decision.force_override:
+            # Soft capacity conflict: keep the card pending for the owner to override or reschedule!
+            # NEVER auto-reject the customer silently.
+            nodes.ledger.release_hitl_claim(card.run_id)
+            nodes.ledger.append(
+                thread_id=card.thread_id,
+                run_id=card.run_id,
+                event_type="dry_run_soft_capacity_warning",
+                actor="dry_run_executor",
+                payload=dry_run.model_dump(),
+            )
+            owner_warn = (
+                f"⚠️ الفرن مشغول في موعد البطاقة {card.approval_id} ({err_summary}). "
+                "لم يتم رفض العميل تلقائياً — يمكنك اعتماد الطلب مع «موافقة رغم ضغط الفرن» "
+                "أو تعديل الموعد من لوحة التحكم."
+            )
+            if card.channel == "telegram":
+                owner_chat = PseudonymService(nodes.ledger, nodes.settings).resolve_owner_telegram_chat_id()
+                if owner_chat:
+                    with contextlib.suppress(Exception):
+                        dispatches.append(
+                            await nodes.gateway.send_telegram_text(
+                                SendTelegramTextRequest(
+                                    chat_id=owner_chat,
+                                    text=html.escape(owner_warn),
+                                    thread_id=card.thread_id,
+                                )
+                            )
+                        )
+            return {
+                "dry_run_report": {**dry_run.model_dump(), "soft_conflict": True},
+                "customer_reply": "طلبك ما زال بانتظار قرار المالك بخصوص موعد الفرن.",
+                "audit_hashes": audit_hashes,
+                "whatsapp_dispatches": dispatches,
+                "trace_events": [
+                    {"step": "dry_run_soft_capacity_warning", "errors": dry_run.errors}
+                ],
+            }
+
         alert_msg = "صار في مشكلة بسيطة وما قدرنا نكمل الطلب هلأ. فريق المخبز رح يتواصل معك قريباً."
         if any("Oven capacity" in e for e in dry_run.errors):
             alert_msg = (
@@ -787,9 +832,37 @@ async def run_execute_approved_writes(
             actor="dry_run_executor",
             payload=dry_run.model_dump(),
         )
-        # Terminal: the claim must not look "stuck" and resurface as a pending card forever.
+        # Terminal hard blocker: close the claim, clear active draft, and save short-TTL rejected draft.
         nodes.ledger.close_claimed_hitl(card.run_id, "blocked:dry_run")
-        err_summary = "; ".join(dry_run.errors)[:240]
+        if card.lines:
+            with contextlib.suppress(Exception):
+                expires_at = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+                nodes.ledger.set_runtime_kv(
+                    f"last_rejected_draft:{card.thread_id}",
+                    _json.dumps(
+                        {
+                            "expires_at": expires_at,
+                            "order_ref": card.existing_order_id or card.approval_id,
+                            "draft": {
+                                "items": [
+                                    {
+                                        "sku": ln.item_id,
+                                        "name_ar": ln.name_ar,
+                                        "name_en": ln.name_en,
+                                        "quantity": ln.quantity,
+                                        "is_custom_cake": bool(ln.custom_inscription),
+                                    }
+                                    for ln in card.lines
+                                ],
+                                "fulfillment_method": card.delivery_mode,
+                                "delivery_zone": card.delivery_zone,
+                                "delivery_address": card.delivery_address,
+                                "customer_name": card.customer_name,
+                            },
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
         if card.channel == "telegram":
             owner_chat = PseudonymService(nodes.ledger, nodes.settings).resolve_owner_telegram_chat_id()
             if owner_chat:
@@ -836,6 +909,8 @@ async def run_execute_approved_writes(
                     )
                 )
         return {
+            "order_draft": {"reset_draft": True},
+            "pending_clarification_state": None,
             "dry_run_report": dry_run.model_dump(),
             "customer_reply": alert_msg,
             "audit_hashes": audit_hashes,
@@ -992,10 +1067,14 @@ async def run_execute_approved_writes(
     )
     audit_hashes.append(rec.entry_hash)
 
+    with contextlib.suppress(Exception):
+        nodes.ledger.delete_runtime_kv(f"last_rejected_draft:{card.thread_id}")
+
     return {
         "pricing": final_pricing.model_dump(),
         "order_record": order_res,
         "order_draft": {"reset_draft": True},
+        "pending_clarification_state": None,
         "calendar_booking": cal_res,
         "invoice_result": invoice_res,
         "dry_run_report": dry_run.model_dump(),
@@ -1091,8 +1170,43 @@ async def run_handle_rejected(nodes: MicroCraftNodes, state: MicroCraftState) ->
     )
     audit_hashes.append(rec.entry_hash)
 
+    # Save a lightweight rejected-draft pointer (TTL 30m) so an immediate "غير الوقت لأي وقت فاضي"
+    # can re-attach the order; cleared automatically on /start, /reset, menu, or fresh order.
+    if card.lines:
+        import json as _json
+
+        with contextlib.suppress(Exception):
+            expires_at = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+            nodes.ledger.set_runtime_kv(
+                f"last_rejected_draft:{card.thread_id}",
+                _json.dumps(
+                    {
+                        "expires_at": expires_at,
+                        "order_ref": card.existing_order_id or card.approval_id,
+                        "draft": {
+                            "items": [
+                                {
+                                    "sku": ln.item_id,
+                                    "name_ar": ln.name_ar,
+                                    "name_en": ln.name_en,
+                                    "quantity": ln.quantity,
+                                    "is_custom_cake": bool(ln.custom_inscription),
+                                }
+                                for ln in card.lines
+                            ],
+                            "fulfillment_method": card.delivery_mode,
+                            "delivery_zone": card.delivery_zone,
+                            "delivery_address": card.delivery_address,
+                            "customer_name": card.customer_name,
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+
     return {
         "order_draft": {"reset_draft": True},
+        "pending_clarification_state": None,
         "customer_reply": reply,
         "whatsapp_dispatches": dispatches,
         "audit_hashes": audit_hashes,

@@ -126,6 +126,7 @@ class DecisionRequest(BaseModel):
     action: str = Field(pattern="^(approve|reject)$")
     reason: str | None = Field(default=None, max_length=300)
     slot_start: str | None = Field(default=None, max_length=40)
+    force_override: bool = False
 
 
 class AssistantRequest(BaseModel):
@@ -387,6 +388,11 @@ def adapt_approval(rec: dict[str, Any]) -> dict[str, Any]:
             if oven
             else None
         ),
+        "slot_conflict": bool(
+            card.get("slot_conflict") or (oven is not None and not bool(oven.get("available")))
+        ),
+        "slot_conflict_reason": card.get("slot_conflict_reason")
+        or (oven.get("conflict_reason") if oven else None),
         "notes": card.get("considered_summary") or None,
         "created_at": card.get("created_at") or rec.get("dispatched_at") or "",
     }
@@ -549,6 +555,7 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         stuck = [{**r, "decision_status": "pending"} for r in ledger.list_stale_claims()]
         return [adapt_approval(r) for r in [*stuck, *rows]]
 
+    @router.post("/api/dashboard/approvals/{approval_id}/decide")
     @router.post("/api/dashboard/approvals/{approval_id}/decision")
     async def decide(
         approval_id: str, payload: DecisionRequest, request: Request, user: User
@@ -558,6 +565,7 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             owner_reason=payload.reason,
             decided_by=f"dashboard:{user['email']}",
             edited_slot_start=payload.slot_start if payload.action == "approve" else None,
+            force_override=bool(payload.force_override) if payload.action == "approve" else False,
         )
         if payload.action == "reject":
             # A card left half-claimed by a dead run cannot go through the graph again:
@@ -570,9 +578,10 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
             if stale is not None:
                 ledger.close_claimed_hitl(stale["run_id"], "rejected:stale")
                 return {"status": "rejected", "approval_id": approval_id}
-        if payload.action == "approve":
+        if payload.action == "approve" and not payload.force_override:
             # Fail fast (card stays pending) instead of silently consuming the approval
-            # when the oven slot is already full at commit time.
+            # when the oven slot is already full at commit time. The owner can resubmit
+            # with `force_override=True` or pick another slot.
             eng = _engine(request)
             rec = eng.nodes.ledger.get_dispatch_by_approval_id(approval_id)
             if rec and rec.get("decision_status") == "pending":
@@ -582,7 +591,12 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
                     card = None
                 if card is not None and card.card_type in {"new_order", "edit_order", "repeat_order"}:
                     executor = eng.nodes.executor
-                    if await executor.oven_capacity_error(card, eng.nodes.gateway, payload.slot_start):
+                    if await executor.oven_capacity_error(
+                        card,
+                        eng.nodes.gateway,
+                        payload.slot_start,
+                        force_override=payload.force_override,
+                    ):
                         nxt = await executor.next_free_oven_slot(card, eng.nodes.gateway)
                         raise HTTPException(
                             status_code=409, detail=f"oven_full:{nxt}" if nxt else "oven_full"

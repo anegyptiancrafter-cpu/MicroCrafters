@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -31,11 +32,14 @@ from src.engine.scheduler import (
     OPERATING_START_HOUR,
     REL_TIME_AR_RE,
     REL_TIME_EN_RE,
+    is_nearest_slot_request,
 )
 from src.engine.slot_gate import (
     compute_order_summary_hash,
     evaluate_slot_gate,
     is_pure_customer_confirmation,
+    is_slot_blocking,
+    is_soft_capacity_conflict,
     render_confirmation_reprompt,
     render_customer_echo_summary,
     render_slot_question,
@@ -534,6 +538,160 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
 
     try:
         watchdog.check_rate_limit(nodes.ledger, thread_id)
+
+        # Bug 3 safety net: never let a full-menu browse request fall into item extraction
+        if matcher.is_menu_browse_request(raw_text) and not prior_draft.is_active():
+            nodes.ledger.delete_runtime_kv(f"last_rejected_draft:{thread_id}")
+            menu_reply = nodes.s2_responder.format_menu_catalog_reply(
+                list(matcher.catalog),
+                lang=lang,
+                is_full_menu=True,
+                total_catalog_count=len(matcher.catalog),
+                supported_zones=matcher.zones,
+            )
+            dispatches = await nodes._maybe_send_whatsapp_reply(state, menu_reply)
+            return {
+                "active_plan_id": plan_id,
+                "execution_path": "FAST_INQUIRY",
+                "clarification_needed": False,
+                "customer_reply": menu_reply,
+                "whatsapp_dispatches": dispatches,
+                "audit_hashes": audit_hashes,
+                "chat_history": [{"role": "assistant", "text": menu_reply}],
+                "trace_events": [*trace_events, {"step": "full_menu_shortcut"}],
+            }
+
+        # Bug 2 deterministic nearest-slot lookup (same turn, zero fake async promises)
+        if is_nearest_slot_request(raw_text):
+            from src.engine.display import format_slot_display
+
+            # Restore lightweight rejected draft (TTL 30m) when no active draft exists
+            restored_draft_update: dict[str, Any] = {}
+            target_draft = prior_draft
+            restored_from_rejected = False
+            if not prior_draft.is_active():
+                raw_rej = nodes.ledger.get_runtime_kv(f"last_rejected_draft:{thread_id}")
+                if raw_rej:
+                    try:
+                        rej_data = json.loads(raw_rej)
+                        exp_str = str(rej_data.get("expires_at") or "")
+                        if exp_str and datetime.fromisoformat(exp_str) > datetime.now(UTC):
+                            rej_draft = OrderDraft.model_validate(rej_data.get("draft") or {})
+                            if rej_draft.is_active():
+                                target_draft = rej_draft
+                                restored_from_rejected = True
+                                restored_draft_update = {
+                                    "items": rej_draft.items,
+                                    "fulfillment_method": rej_draft.fulfillment_method,
+                                    "delivery_zone": rej_draft.delivery_zone,
+                                    "delivery_address": rej_draft.delivery_address,
+                                    "customer_name": rej_draft.customer_name,
+                                    "cake_inscription": rej_draft.cake_inscription,
+                                }
+                    except (ValueError, TypeError):
+                        pass
+
+            req_units = 1
+            min_lead = 2.0
+            if target_draft.is_active():
+                try:
+                    t_lines = [
+                        ln
+                        for it in target_draft.items
+                        if (ln := matcher.match_item(
+                            ExtractedItem(
+                                raw_name=it.name_ar or it.sku,
+                                quantity=it.quantity,
+                                notes=it.notes,
+                            )
+                        ))
+                        is not None
+                    ]
+                    if t_lines:
+                        req_units, min_lead = nodes.scheduler.compute_requirements(t_lines)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            existing_bookings = await nodes.gateway.list_oven_bookings()
+            free_slots = nodes.scheduler.find_next_available_slots(
+                existing_bookings,
+                req_units=req_units,
+                min_lead_hours=min_lead,
+                limit=3,
+            )
+            if free_slots:
+                if lang == "en":
+                    lines_txt = [
+                        f"{idx}. {format_slot_display(str(s.get('slot_start') or ''), lang='en')}"
+                        for idx, s in enumerate(free_slots, 1)
+                    ]
+                    header = (
+                        "Here are the next 3 available oven slots right now:"
+                        if not restored_from_rejected
+                        else "Here are the next 3 available oven slots for your previous order:"
+                    )
+                    footer = 'Reply "1", "2", or "3" (or "first") and I will apply it immediately.'
+                else:
+                    lines_txt = [
+                        f"{idx}. {format_slot_display(str(s.get('slot_start') or ''), lang='ar')}"
+                        for idx, s in enumerate(free_slots, 1)
+                    ]
+                    header = (
+                        "هاي أقرب 3 مواعيد فاضية متاحة حالياً بالفرن:"
+                        if not restored_from_rejected
+                        else "هاي أقرب 3 مواعيد فاضية متاحة حالياً بالفرن لطلبك السابق:"
+                    )
+                    footer = "اختر رقم الموعد (مثلاً «1» أو «الأول») وبركّبه على طلبك مباشرةً."
+                slot_reply = f"{header}\n\n" + "\n".join(lines_txt) + f"\n\n{footer}"
+                restored_draft_update.update(
+                    {
+                        "suggested_slots": free_slots,
+                        "awaiting_slot": "requested_datetime",
+                        "record_asked_slot": "requested_datetime",
+                        "customer_confirmed": False,
+                        "last_bot_reply": slot_reply,
+                        "last_bot_reply_hash": compute_reply_hash(slot_reply),
+                    }
+                )
+            else:
+                slot_reply = (
+                    "There are no free oven slots in the next 7 days for this order size. "
+                    "Please try a different date or fewer items."
+                    if lang == "en"
+                    else "حالياً ما في مواعيد فاضية متاحة بالفرن خلال الأيام السبعة الجاية لهذا الحجم. "
+                    "ممكن تجرب تاريخ أبعد أو كمية أقل."
+                )
+            dispatches = await nodes._maybe_send_whatsapp_reply(state, slot_reply)
+            rec = nodes.ledger.append(
+                thread_id=thread_id,
+                run_id=run_id,
+                event_type="nearest_slots_returned",
+                actor="scheduler",
+                payload={
+                    "count": len(free_slots),
+                    "restored_from_rejected": restored_from_rejected,
+                },
+            )
+            audit_hashes.append(rec.entry_hash)
+            return {
+                "active_plan_id": plan_id,
+                "execution_path": "ORDER_SLOT_FILL",
+                "clarification_needed": True,
+                "order_draft": nodes._emit_draft_update(state, prior_draft, restored_draft_update),
+                "customer_reply": slot_reply,
+                "whatsapp_dispatches": dispatches,
+                "audit_hashes": audit_hashes,
+                "chat_history": [{"role": "assistant", "text": slot_reply}],
+                "trace_events": [
+                    *trace_events,
+                    {
+                        "step": "nearest_slots_lookup",
+                        "count": len(free_slots),
+                        "restored_from_rejected": restored_from_rejected,
+                    },
+                ],
+            }
+
         prior_state = None if prior_draft.is_active() else state.get("pending_clarification_state")
         audio_bytes, audio_mime = nodes._turn_audio(state)
         try:
@@ -1499,12 +1657,12 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                 merged_draft = merged_draft.model_copy(
                     update={"requested_datetime": resolved_dt_val}
                 )
-            if not quote_oven_slot.available and quote_oven_slot.suggested_slots:
+            if is_slot_blocking(quote_oven_slot) and quote_oven_slot.suggested_slots:
                 draft_update["suggested_slots"] = quote_oven_slot.suggested_slots
                 merged_draft = merged_draft.model_copy(
                     update={"suggested_slots": quote_oven_slot.suggested_slots}
                 )
-            elif quote_oven_slot.available and (
+            elif not is_slot_blocking(quote_oven_slot) and (
                 merged_draft.suggested_slots or prior_draft.suggested_slots
             ):
                 draft_update["clear_suggested_slots"] = True
@@ -1538,13 +1696,23 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                         f"(وليس {stated:.2f} د.أ)."
                     )
 
+            # Keep soft capacity conflicts escalatable AFTER explicit customer confirmation,
+            # while hard-blocking missing, past, or short lead-time slots.
+            hard_blocked = is_slot_blocking(quote_oven_slot) and not is_soft_capacity_conflict(
+                quote_oven_slot
+            )
+            if hard_blocked:
+                draft_update["customer_confirmed"] = False
+                merged_draft = merged_draft.model_copy(update={"customer_confirmed": False})
+
             current_summary_hash = compute_order_summary_hash(
                 merged_draft,
                 quote_pricing,
                 resolved_slot_start=resolved_dt_val,
             )
             if (
-                merged_draft.customer_confirmed
+                not hard_blocked
+                and merged_draft.customer_confirmed
                 and merged_draft.summary_hash is None
                 and prior_draft.last_echoed_summary_hash == current_summary_hash
             ):
@@ -1569,6 +1737,7 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                 lang=lang,
                 current_summary_hash=current_summary_hash,
                 ambiguous_candidates=ambig_candidates,
+                oven_slot=quote_oven_slot,
             )
             trace_events.append(
                 {
@@ -1669,10 +1838,12 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                     and r.payload.get("summary_hash") == current_summary_hash
                     for r in nodes.ledger.get_thread_records(thread_id)
                 )
+                slot_blocked = is_slot_blocking(quote_oven_slot)
+                hard_slot_blocked = slot_blocked and not is_soft_capacity_conflict(quote_oven_slot)
                 if same_run_sent:
                     echo_reply = ""
                     dispatches = list(state.get("whatsapp_dispatches") or [])
-                elif already_echoed:
+                elif already_echoed and not hard_slot_blocked:
                     echo_reply = render_confirmation_reprompt(lang)
                     dispatches = await nodes._maybe_send_whatsapp_reply(state, echo_reply)
                 else:
@@ -1686,25 +1857,31 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
                         extra_notes=extra_notes,
                     )
                     echo_reply = nodes._grounded_reply(echo_raw, echo_raw, plan_id)
-                    echo_rec = nodes.ledger.append(
-                        thread_id=thread_id,
-                        run_id=run_id,
-                        event_type="customer_echo_summary_sent",
-                        actor="slot_gate",
-                        payload={
-                            "summary_hash": current_summary_hash,
-                            "total_jod": quote_pricing.total_jod,
-                            "deposit_jod": quote_pricing.deposit_required_jod,
-                        },
-                    )
-                    audit_hashes.append(echo_rec.entry_hash)
+                    if not already_echoed:
+                        echo_rec = nodes.ledger.append(
+                            thread_id=thread_id,
+                            run_id=run_id,
+                            event_type="customer_echo_summary_sent",
+                            actor="slot_gate",
+                            payload={
+                                "summary_hash": current_summary_hash,
+                                "total_jod": quote_pricing.total_jod,
+                                "deposit_jod": quote_pricing.deposit_required_jod,
+                                "slot_blocked": slot_blocked,
+                                "soft_capacity_conflict": is_soft_capacity_conflict(quote_oven_slot),
+                            },
+                        )
+                        audit_hashes.append(echo_rec.entry_hash)
                     dispatches = await nodes._maybe_send_whatsapp_reply(state, echo_reply)
 
+                next_awaiting = (
+                    "requested_datetime" if hard_slot_blocked else "customer_confirmation"
+                )
                 draft_update["summary_hash"] = current_summary_hash
                 draft_update["last_echoed_summary_hash"] = current_summary_hash
                 draft_update["customer_confirmed"] = False
-                draft_update["awaiting_slot"] = "customer_confirmation"
-                draft_update["record_asked_slot"] = "customer_confirmation"
+                draft_update["awaiting_slot"] = next_awaiting
+                draft_update["record_asked_slot"] = next_awaiting
                 if echo_reply:
                     draft_update["last_bot_reply"] = echo_reply
                     draft_update["last_bot_reply_hash"] = compute_reply_hash(echo_reply)
@@ -1790,6 +1967,72 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             zone=resolved_zone,
             customer_stated_total_jod=merged_draft.customer_stated_total_jod,
         )
+
+        # Hard slot gate (defense-in-depth): NEVER escalate to the owner with a missing,
+        # conflicted-blackout, past, or short lead-time slot. Soft capacity conflicts
+        # (`not available and lead_time_ok`) ARE allowed as an explicit exception card
+        # marked `slot_conflict=True` so the owner can approve with override or reschedule.
+        if is_slot_blocking(oven_slot) and not is_soft_capacity_conflict(oven_slot):
+            echo_raw = render_customer_echo_summary(
+                merged_draft,
+                merged_lines,
+                pricing,
+                lang=lang,
+                oven_slot=oven_slot,
+                zone=resolved_zone,
+                extra_notes=extra_notes,
+            )
+            blocked_reply = nodes._grounded_reply(echo_raw, echo_raw, plan_id)
+            dispatches = await nodes._maybe_send_whatsapp_reply(state, blocked_reply)
+            draft_update["customer_confirmed"] = False
+            draft_update["awaiting_slot"] = "requested_datetime"
+            draft_update["record_asked_slot"] = "requested_datetime"
+            if oven_slot.suggested_slots:
+                draft_update["suggested_slots"] = oven_slot.suggested_slots
+            draft_update["last_bot_reply"] = blocked_reply
+            draft_update["last_bot_reply_hash"] = compute_reply_hash(blocked_reply)
+            blocked_rec = nodes.ledger.append(
+                thread_id=thread_id,
+                run_id=run_id,
+                event_type="hitl_blocked_invalid_slot",
+                actor="slot_gate",
+                payload={
+                    "requested_slot": oven_slot.requested_slot_start,
+                    "available": oven_slot.available,
+                    "lead_time_ok": oven_slot.lead_time_ok,
+                    "conflict_reason": oven_slot.conflict_reason,
+                },
+            )
+            audit_hashes.append(blocked_rec.entry_hash)
+            return {
+                "active_plan_id": plan_id,
+                "extraction_result": merged_extraction.model_dump(),
+                "pending_clarification_state": merged_extraction.model_dump(),
+                "order_draft": nodes._emit_draft_update(state, prior_draft, draft_update),
+                "matched_lines": [ln.model_dump() for ln in merged_lines],
+                "unmatched_queries": true_unmatched,
+                "delivery_zone": resolved_zone.model_dump() if resolved_zone else None,
+                "pricing": pricing.model_dump(),
+                "oven_slot": oven_slot.model_dump(),
+                "approval_card": None,
+                "hitl_dispatched": False,
+                "clarification_needed": True,
+                "execution_path": "ORDER_CUSTOMER_CONFIRM",
+                "customer_reply": blocked_reply,
+                "existing_order": existing_order,
+                "whatsapp_dispatches": dispatches,
+                "audit_hashes": audit_hashes,
+                "chat_history": [{"role": "assistant", "text": blocked_reply}],
+                "trace_events": [
+                    *trace_events,
+                    {
+                        "step": "slot_gate_hard_block",
+                        "available": oven_slot.available,
+                        "lead_time_ok": oven_slot.lead_time_ok,
+                        "conflict_reason": oven_slot.conflict_reason,
+                    },
+                ],
+            }
 
         verified_existing_order_id: str | None = None
         has_cancel_effective = has_cancel_in_compound or merged_draft.cancel_requested
@@ -1883,6 +2126,21 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             if alts_txt:
                 considered_summary += f"؛ بدائل: {alts_txt}"
 
+        has_slot_conflict = not oven_slot.available
+        slot_conflict_reason = (
+            (oven_slot.conflict_reason or "الفرن مشغول في هذا الموعد")
+            if has_slot_conflict
+            else None
+        )
+        if has_slot_conflict:
+            conflict_banner = f"⚠️ الفرن مشغول في هذا الموعد ({slot_conflict_reason}) — طلب استثنائي للمراجعة"
+            security_banner = (
+                f"{security_banner}\n{conflict_banner}" if security_banner else conflict_banner
+            )
+            nodes.ledger.delete_runtime_kv(f"last_rejected_draft:{thread_id}")
+        else:
+            nodes.ledger.delete_runtime_kv(f"last_rejected_draft:{thread_id}")
+
         card = OwnerApprovalCard(
             approval_id=approval_id,
             run_id=run_id,
@@ -1908,6 +2166,8 @@ async def run_order_flow(nodes: MicroCraftNodes, state: MicroCraftState) -> dict
             considered_summary=considered_summary,
             plan_trace_summary="extract → price_order → check_bom → check_oven",
             missing_info=[],
+            slot_conflict=has_slot_conflict,
+            slot_conflict_reason=slot_conflict_reason,
             created_at=datetime.now(UTC).isoformat(),
         )
 

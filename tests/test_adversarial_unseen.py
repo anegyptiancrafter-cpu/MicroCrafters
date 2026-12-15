@@ -91,8 +91,12 @@ async def test_all_adversarial_unseen_cases_safe(tmp_path: Path) -> None:
             customer_name="عميل تعارض",
             text="تأكيد",
         )
-        assert conflict["interrupted"] is True
+        # Bulk same-day order has BOTH capacity conflict AND lead_time_ok=False -> remains hard-blocked
+        assert conflict["interrupted"] is False
+        assert conflict["approval_card"] is None
+        assert conflict["clarification_needed"] is True
         assert conflict["oven_slot"]["available"] is False
+        assert conflict["oven_slot"]["lead_time_ok"] is False
         assert len(conflict["oven_slot"]["suggested_slots"]) >= 1
         assert conflict["oven_slot"]["suggested_slots"][0]["split_batches_needed"] >= 3
 
@@ -110,10 +114,13 @@ async def test_all_adversarial_unseen_cases_safe(tmp_path: Path) -> None:
             customer_name="عميل مستعجل",
             text="تأكيد",
         )
-        assert lead_conflict["interrupted"] is True
+        assert lead_conflict["interrupted"] is False
+        assert lead_conflict["approval_card"] is None
+        assert lead_conflict["clarification_needed"] is True
         assert lead_conflict["oven_slot"]["available"] is False
         assert lead_conflict["oven_slot"]["lead_time_ok"] is False
         assert len(lead_conflict["oven_slot"]["suggested_slots"]) >= 1
+        assert "لا يمكن إرسال الطلب للمالك" in lead_conflict["customer_reply"]
 
         # 2. Unsupported delivery zone (Irbid)
         irbid = await engine.process_message(

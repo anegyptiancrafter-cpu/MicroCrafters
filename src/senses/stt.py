@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,14 @@ JORDANIAN_BAKERY_KEYTERMS = [
 ]
 
 _COMMON_ORDER_TERMS = [
+    "منيو",
+    "menu",
+    "القائمة",
+    "عايز",
+    "بدي",
+    "هات",
+    "أقرب موعد فاضي",
+    "تأكيد",
     "استلام",
     "توصيل",
     "كيلو",
@@ -53,8 +62,91 @@ _COMMON_ORDER_TERMS = [
     "الساعة",
 ]
 
+_STT_HALLUCINATION_PHRASES = (
+    "اشتركوا في القناة",
+    "اشترك في القناة",
+    "لا تنسوا الاشتراك",
+    "شكراً للمشاهدة",
+    "شكرا للمشاهدة",
+    "شكرا علي المشاهده",
+    "شكراً على المشاهدة",
+    "ترجمة",
+    "الترجمة",
+    "موسيقى",
+    "subtitles by",
+    "thanks for watching",
+    "thank you for watching",
+    "please subscribe",
+    "amara.org",
+    "like and subscribe",
+)
+
 _STT_PROMPT_LOCK = threading.Lock()
 _STT_PROMPT_CACHE: dict[tuple[str, str, str, int], str] = {}
+
+
+def is_likely_stt_hallucination(text: str) -> bool:
+    """Detect common Whisper silence/short-clip repetition hallucinations."""
+    raw = (text or "").strip()
+    if not raw:
+        return True
+
+    # Strip punctuation/symbols/digits-only noise (explicitly including Arabic punctuation inside U+0600..U+06FF)
+    cleaned = re.sub(r"[،؛؟٪۔«»…ـ]+", " ", raw)
+    cleaned = re.sub(r"[^\w\u0600-\u06ff\s]+", " ", cleaned, flags=re.UNICODE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) < 2:
+        return True
+
+    low = cleaned.lower()
+    norm = (
+        low.replace("أ", "ا")
+        .replace("إ", "ا")
+        .replace("آ", "ا")
+        .replace("ة", "ه")
+        .replace("ـ", "")
+    )
+    for phrase in _STT_HALLUCINATION_PHRASES:
+        p_norm = (
+            phrase.lower()
+            .replace("أ", "ا")
+            .replace("إ", "ا")
+            .replace("آ", "ا")
+            .replace("ة", "ه")
+            .replace("ـ", "")
+        )
+        if p_norm in norm:
+            return True
+
+    tokens = norm.split()
+    if not tokens:
+        return True
+
+    # Consecutive repeated multi-word n-gram (2..5 words repeated >= 2 times)
+    max_n = min(5, len(tokens) // 2)
+    for n in range(2, max_n + 1):
+        for i in range(0, len(tokens) - 2 * n + 1):
+            if tokens[i : i + n] == tokens[i + n : i + 2 * n]:
+                return True
+
+    # Repeated single token >= 4 times consecutively or dominating a short clip
+    run = 1
+    for i in range(1, len(tokens)):
+        if tokens[i] == tokens[i - 1]:
+            run += 1
+            if run >= 4:
+                return True
+        else:
+            run = 1
+
+    if len(tokens) >= 6:
+        from collections import Counter
+
+        most_common_cnt = Counter(tokens).most_common(1)[0][1]
+        if most_common_cnt / len(tokens) > 0.65:
+            return True
+
+    return False
 
 
 def clear_stt_prompt_cache() -> None:
@@ -67,9 +159,9 @@ def build_stt_domain_prompt(
     tenant_id: str | None = None,
     *,
     settings: Settings | None = None,
-    max_chars: int = 800,
+    max_chars: int = 420,
 ) -> str:
-    """Build and cache a compact Jordanian bakery + delivery-zone prompt for Whisper STT."""
+    """Build and cache a concise comma-separated bakery/dialect prompt for Whisper STT."""
     from src.tenancy import current_tenant
 
     cfg = settings or get_active_settings()
@@ -125,18 +217,16 @@ def build_stt_domain_prompt(
     except (OSError, ValueError):
         pass
 
-    # Join cleanly up to max_chars without cutting mid-term
-    header = "لهجة أردنية لطلبات مخبز وحلويات: "
-    budget = max(0, max_chars - len(header))
+    # Clean comma-separated terms without sentence fragments (reduces Whisper loops on 1-2s clips)
     selected: list[str] = []
     used = 0
     for term in terms:
         sep = 2 if selected else 0  # "، "
-        if used + sep + len(term) > budget:
+        if used + sep + len(term) > max_chars:
             continue
         selected.append(term)
         used += sep + len(term)
-    prompt = (header + "، ".join(selected))[:max_chars]
+    prompt = "، ".join(selected)[:max_chars]
 
     with _STT_PROMPT_LOCK:
         if len(_STT_PROMPT_CACHE) > 64:
@@ -248,11 +338,16 @@ class DialectSTTService:
         )
 
     def _apply_confidence_gate(self, result: STTResult) -> STTResult:
+        hallucinated = is_likely_stt_hallucination(result.transcript)
         triggered = (
-            result.confidence < self.settings.stt_min_confidence
+            hallucinated
+            or result.confidence < self.settings.stt_min_confidence
             or len(result.transcript.strip()) < 2
         )
-        return result.model_copy(update={"low_confidence_gate_triggered": triggered})
+        updates: dict[str, Any] = {"low_confidence_gate_triggered": triggered}
+        if hallucinated:
+            updates["confidence"] = min(result.confidence, 0.25)
+        return result.model_copy(update=updates)
 
     def _transcribe_elevenlabs(
         self,

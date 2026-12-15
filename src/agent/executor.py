@@ -243,12 +243,15 @@ class OrderExecutor:
         card: OwnerApprovalCard,
         gateway: Any,
         slot_start: str | None = None,
+        *,
+        force_override: bool = False,
     ) -> str | None:
         """Return a message when the oven slot is already full, else None.
 
         With `slot_start` the check is for an owner-chosen time (2h window, like the commit).
+        When `force_override=True`, the owner explicitly accepts the over-capacity booking.
         """
-        if card.oven_slot is None:
+        if force_override or card.oven_slot is None:
             return None
         prev = self.ledger.get_effect(card.approval_id, "book_oven_slot")
         if prev and prev.get("status") == "committed":
@@ -338,16 +341,19 @@ class OrderExecutor:
                         continue
                 req_units = card.oven_slot.required_oven_units
                 slot_ok = (used + req_units) <= self.settings.max_oven_units_per_slot
+                override_allowed = bool(decision.force_override)
                 checks.append(
                     {
                         "check": "live_oven_capacity",
-                        "ok": slot_ok,
+                        "ok": slot_ok or override_allowed,
                         "used": used,
                         "required": req_units,
                         "max": self.settings.max_oven_units_per_slot,
+                        "soft_conflict": "oven_slot_busy" if not slot_ok else None,
+                        "overridden": bool(not slot_ok and override_allowed),
                     }
                 )
-                if not slot_ok:
+                if not slot_ok and not override_allowed:
                     errors.append(
                         f"Oven capacity exceeded at commit time ({used}+{req_units}/{self.settings.max_oven_units_per_slot})"
                     )
@@ -617,6 +623,7 @@ class OrderExecutor:
                         else 1,
                         summary=f"{order_id} - {card.customer_name}",
                         description=card.summary_en,
+                        force_override=bool(decision.force_override),
                     )
                 )
                 self.ledger.mark_effect_committed(

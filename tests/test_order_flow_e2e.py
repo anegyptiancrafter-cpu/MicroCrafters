@@ -552,10 +552,13 @@ async def test_scenario_09_lead_time_and_out_of_zone_validation(tmp_path: Path) 
             customer_name="زيد",
             text="تأكيد",
         )
-        assert lt["interrupted"] is True
+        assert lt["interrupted"] is False
+        assert lt["approval_card"] is None
+        assert lt["clarification_needed"] is True
         assert lt["oven_slot"]["available"] is False
         assert lt["oven_slot"]["lead_time_ok"] is False
         assert len(lt["oven_slot"]["suggested_slots"]) >= 1
+        assert "لا يمكن إرسال الطلب للمالك" in lt["customer_reply"]
         assert "18" in lt["customer_reply"] or "بديلة" in lt["customer_reply"]
     finally:
         await engine.shutdown()
