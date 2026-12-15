@@ -57,6 +57,8 @@ _PURE_CONFIRM_AR_TOKENS: frozenset[str] = frozenset(
         "نعم",
         "تمام",
         "اكد",
+        "اكده",
+        "اكدو",
         "تاكيد",
         "موافق",
         "موافقه",
@@ -71,8 +73,18 @@ _PURE_CONFIRM_AR_TOKENS: frozenset[str] = frozenset(
         "اعتمد",
         "اعتماد",
         "ارسل",
+        "ارسله",
+        "ارسلو",
         "ابعت",
+        "ابعته",
+        "ابعتو",
         "ابعث",
+        "ابعثه",
+        "ابعثو",
+        "ارفع",
+        "ارفعه",
+        "ارفعو",
+        "ارفعوه",
         "يس",
         "طيب",
         "حاضر",
@@ -479,7 +491,7 @@ def render_customer_echo_summary(
         blocks.append("\n".join(item_lines))
 
         dt_txt = format_slot_display(fallback_slot, lang="en") if fallback_slot else raw_dt
-        if oven_slot and not oven_slot.available:
+        if is_slot_blocking(oven_slot) and oven_slot is not None:
             if not oven_slot.lead_time_ok:
                 if (oven_slot.conflict_reason or "").startswith("Requested time has already passed"):
                     timing = f"Requested time: {dt_txt} — this time today has already passed"
@@ -489,6 +501,10 @@ def render_customer_echo_summary(
                         f"Requested time: {dt_txt} — unavailable "
                         f"(needs at least {hours_en}h prep time)"
                     )
+            elif not str(oven_slot.requested_slot_start or "").strip():
+                timing = "Requested time: missing or invalid — please send a valid date/time"
+            elif oven_slot.conflict_reason and oven_slot.available:
+                timing = f"Requested time: {dt_txt} — unavailable ({oven_slot.conflict_reason})"
             else:
                 timing = f"Requested time: {dt_txt} — oven schedule is full at this time"
             alts = [
@@ -525,11 +541,20 @@ def render_customer_echo_summary(
         for note in extra_notes or []:
             if note:
                 blocks.append(note)
-        if oven_slot and not oven_slot.available:
-            blocks.append(
-                'You can choose an alternative time (for example, reply "first" or send a new date/time), '
-                'or reply "confirm" to submit as-is for the owner\'s review.'
-            )
+        if is_slot_blocking(oven_slot):
+            if is_soft_capacity_conflict(oven_slot):
+                blocks.append(
+                    "Please pick one of the available alternative times first "
+                    '(for example, reply "first" or send a new date/time). '
+                    'If you still want to proceed, reply "confirm" to submit it as an exception '
+                    "for owner review (the owner may reject it or suggest another time)."
+                )
+            else:
+                blocks.append(
+                    "I cannot send this order to the owner with an unavailable time. "
+                    'Please choose one of the alternative available times (for example, reply "first") '
+                    "or send a new valid date/time to continue."
+                )
         else:
             blocks.append(
                 "If everything looks right, reply \"confirm\" and I'll send it to the owner."
@@ -548,7 +573,7 @@ def render_customer_echo_summary(
     blocks.append("\n".join(item_lines))
 
     dt_txt = format_slot_display(fallback_slot, lang="ar") if fallback_slot else raw_dt
-    if oven_slot and not oven_slot.available:
+    if is_slot_blocking(oven_slot) and oven_slot is not None:
         if not oven_slot.lead_time_ok:
             if (oven_slot.conflict_reason or "").startswith("Requested time has already passed"):
                 timing = f"الموعد المطلوب: {dt_txt} — هذا الوقت اليوم قد مضى"
@@ -558,6 +583,10 @@ def render_customer_echo_summary(
                     f"الموعد المطلوب: {dt_txt} — غير متاح حالياً "
                     f"(التحضير يحتاج {hours_txt} على الأقل)"
                 )
+        elif not str(oven_slot.requested_slot_start or "").strip():
+            timing = "الموعد المطلوب: غير محدد أو غير صالح — أرسل موعداً صالحاً"
+        elif oven_slot.conflict_reason and oven_slot.available:
+            timing = f"الموعد المطلوب: {dt_txt} — غير متاح حالياً ({oven_slot.conflict_reason})"
         else:
             timing = f"الموعد المطلوب: {dt_txt} — جدول الفرن مشغول بهذا الوقت"
         alts = [
@@ -594,14 +623,48 @@ def render_customer_echo_summary(
     for note in extra_notes or []:
         if note:
             blocks.append(note)
-    if oven_slot and not oven_slot.available:
-        blocks.append(
-            "تقدر تختار أحد المواعيد البديلة (مثلاً اكتب «الأول» أو أرسل موعداً جديداً)، "
-            "أو اكتب «تأكيد» إذا بتحب نرفع الطلب للمالك للمراجعة كما هو."
-        )
+    if is_slot_blocking(oven_slot):
+        if is_soft_capacity_conflict(oven_slot):
+            blocks.append(
+                "يفضّل اختيار أحد المواعيد البديلة المتاحة أولاً (مثلاً اكتب «الأول» أو أرسل موعداً جديداً). "
+                "إذا أردت، اكتب «تأكيد» لرفع الطلب كطلب استثنائي لمراجعة المالك (قد يرفض أو يقترح وقتاً آخر)."
+            )
+        else:
+            blocks.append(
+                "لا يمكن إرسال الطلب للمالك بهذا الموعد غير المتاح. "
+                "اختر أحد المواعيد البديلة المتاحة (مثلاً اكتب «الأول») أو أرسل موعداً جديداً متاحاً لنكمل."
+            )
     else:
         blocks.append("إذا كل شي صحيح، اكتب «تأكيد» وبرفع طلبك للمالك.")
     return "\n\n".join(blocks)
+
+
+def is_slot_blocking(oven_slot: OvenSlotCheckResult | None) -> bool:
+    """Return True when the requested slot is missing, unavailable, too soon, or conflicted."""
+    if oven_slot is None:
+        return False
+    return (
+        not str(oven_slot.requested_slot_start or "").strip()
+        or not oven_slot.available
+        or not oven_slot.lead_time_ok
+        or bool(oven_slot.conflict_reason)
+    )
+
+
+def is_soft_capacity_conflict(oven_slot: OvenSlotCheckResult | None) -> bool:
+    """True when the ONLY problem with a valid slot is oven capacity being busy/full.
+
+    Soft capacity conflicts may be escalated as an explicit exception for owner review
+    after customer confirmation (and overridden explicitly by the owner). Missing, past,
+    or short lead-time slots remain hard-blocked on the customer side.
+    """
+    if oven_slot is None:
+        return False
+    return (
+        bool(str(oven_slot.requested_slot_start or "").strip())
+        and not oven_slot.available
+        and bool(oven_slot.lead_time_ok)
+    )
 
 
 def evaluate_slot_gate(
@@ -612,6 +675,7 @@ def evaluate_slot_gate(
     current_summary_hash: str | None = None,
     ambiguous_candidates: list[MenuCatalogItem] | None = None,
     forced_target_slot: str | None = None,
+    oven_slot: OvenSlotCheckResult | None = None,
 ) -> SlotGateDecision:
     """Pure deterministic completeness gate deciding the exact next state and single question."""
     if forced_target_slot is not None:
@@ -662,6 +726,42 @@ def evaluate_slot_gate(
             lang=lang,
             ask_count=ask_count,
             supported_areas=areas,
+        )
+
+    if is_slot_blocking(oven_slot) and not (
+        is_soft_capacity_conflict(oven_slot)
+        and draft.customer_confirmed
+        and (current_summary_hash is None or draft.summary_hash == current_summary_hash)
+    ):
+        ask_count = int(draft.slot_ask_counts.get("requested_datetime", 0))
+        if is_soft_capacity_conflict(oven_slot):
+            blocked_msg = (
+                "Please pick one of the available alternative times first "
+                '(for example, reply "first" or send a new date/time). '
+                'Or reply "confirm" to submit it as an exception for owner review '
+                "(the owner may reject it or suggest another time)."
+                if lang == "en"
+                else "يفضّل اختيار أحد المواعيد البديلة المتاحة أولاً (مثلاً اكتب «الأول» أو أرسل موعداً جديداً). "
+                "إذا أردت، اكتب «تأكيد» لرفع الطلب كطلب استثنائي لمراجعة المالك (قد يرفض أو يقترح وقتاً آخر)."
+            )
+        else:
+            blocked_msg = (
+                "I cannot send this order to the owner with an unavailable time. "
+                'Please choose one of the alternative available times (for example, reply "first") '
+                "or send a new valid date/time."
+                if lang == "en"
+                else "لا يمكن إرسال الطلب للمالك بهذا الموعد غير المتاح. "
+                "اختر أحد المواعيد البديلة المتاحة (مثلاً اكتب «الأول») أو أرسل موعداً جديداً متاحاً."
+            )
+        return SlotGateDecision(
+            action="NEEDS_CUSTOMER_CONFIRMATION",
+            target_slot="requested_datetime",
+            missing_slots=[],
+            message=blocked_msg,
+            lang=lang,
+            ask_count=ask_count,
+            supported_areas=areas,
+            summary_hash=current_summary_hash,
         )
 
     hash_matches = current_summary_hash is None or draft.summary_hash == current_summary_hash

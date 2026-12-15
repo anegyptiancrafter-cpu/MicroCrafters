@@ -423,6 +423,8 @@ class OwnerApprovalCard(BaseModel):
     considered_summary: str | None = None
     plan_trace_summary: str | None = None
     missing_info: list[str] = Field(default_factory=list)
+    slot_conflict: bool = False
+    slot_conflict_reason: str | None = None
     created_at: str
 
 
@@ -437,6 +439,7 @@ class OwnerDecision(BaseModel):
     edited_notes: str | None = None
     edit_instruction: str | None = None
     recompute_only: bool = False
+    force_override: bool = False
     owner_reason: str | None = None
     decided_by: str = "owner"
 

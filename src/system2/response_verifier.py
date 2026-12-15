@@ -34,7 +34,7 @@ from src.engine.menu_matcher import normalize_arabic
 logger = logging.getLogger(__name__)
 
 ClaimKind = Literal[
-    "numeric", "reference", "commitment", "discount", "payment", "availability"
+    "numeric", "reference", "commitment", "discount", "payment", "availability", "deferral"
 ]
 
 CONFIRMED_STATUS = "CONFIRMED_BY_OWNER"
@@ -201,6 +201,37 @@ def _product_claim_violation(text: str, evidence: dict[str, Any]) -> ClaimViolat
         kind="availability",
         detail=f"product claim has no matching catalog evidence: {claim[:100]}",
     )
+
+
+_FAKE_DEFERRAL_RE = re.compile(
+    r"(?:"
+    r"رح\s+(?:اشوف|اتاكد|اسال|اراجع|راجع).{0,60}(?:وارجع|وبرجع|وبخبرك|وابلغك|وارد|وارسل)"
+    r"|س(?:اتحقق|اسال|اراجع|اشوف).{0,60}(?:واعود|واعرض|وارد|وابلغ|واخبرك)"
+    r"|دق(?:ائق|ايق)\s+وب(?:تاكد|رد|رجع|خبرك|شوف)"
+    r"|برجع\s+(?:ابلغك|ارد|بخبرك|اخبرك)"
+    r"|بخبرك\s+فورا"
+    r"|ارجع\s+ارد\s+عليك"
+    r"|خليني\s+(?:اشوف|اسال|اتاكد).{0,60}(?:وارجع|وارد|وبخبرك|وابلغك)"
+    r"|check\s+with\s+(?:the\s+)?owner\s+and\s+(?:get\s+back|reply|let\s+you\s+know)"
+    r"|i(?:'ll|\s+will)\s+(?:check|verify|ask)\b.{0,50}\b(?:get\s+back|reply\s+shortly|in\s+a\s+minute|update\s+you)"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _hitl_dispatched_this_turn(evidence: dict[str, Any] | EvidenceBundle) -> bool:
+    if isinstance(evidence, EvidenceBundle):
+        return any(
+            f.predicate in {"hitl_card_dispatched_this_turn", "approval_card_dispatched"}
+            and bool(f.value)
+            for f in evidence.usable_facts()
+        )
+    if bool(evidence.get("hitl_card_dispatched_this_turn")) or bool(
+        evidence.get("approval_card_dispatched")
+    ):
+        return True
+    status = str(evidence.get("order_status") or evidence.get("status") or "").upper()
+    return status in {"PENDING_OWNER_APPROVAL", "HITL_DISPATCHED"}
 
 
 def _availability_claim_violation(text: str, evidence: dict[str, Any]) -> ClaimViolation | None:
@@ -466,6 +497,16 @@ def verify_reply(
     availability_violation = _availability_claim_violation(text, evidence)
     if availability_violation:
         violations.append(availability_violation)
+
+    norm_text = normalize_arabic(text)
+    deferral_match = _FAKE_DEFERRAL_RE.search(norm_text) or _FAKE_DEFERRAL_RE.search(text)
+    if deferral_match and not _hitl_dispatched_this_turn(evidence):
+        violations.append(
+            ClaimViolation(
+                kind="deferral",
+                detail=f"unsupported async deferral promise: {deferral_match.group(0)}",
+            )
+        )
 
     return VerificationResult(ok=not violations, violations=violations)
 

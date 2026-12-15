@@ -376,5 +376,18 @@ def test_dry_run_block_is_terminal_and_tells_the_customer(tmp_path: Path) -> Non
         gw.list_oven_bookings = real
         assert dec.status_code == 200, dec.text
         assert client.get("/api/dashboard/orders", headers=headers).json() == []
+        # Soft oven capacity conflict keeps the card pending for owner override / reschedule
+        # and does NOT silently auto-reject the customer (no sendMessage sent to customer).
+        pending = client.get("/api/dashboard/approvals", headers=headers).json()
+        assert [p["approval_id"] for p in pending] == [aid]
+        assert "sendMessage" not in sent[before:]
+
+        # Owner can explicitly approve with force_override=True
+        dec_ok = client.post(
+            f"/api/dashboard/approvals/{aid}/decision",
+            headers=headers,
+            json={"action": "approve", "force_override": True},
+        )
+        assert dec_ok.status_code == 200, dec_ok.text
+        assert len(client.get("/api/dashboard/orders", headers=headers).json()) == 1
         assert client.get("/api/dashboard/approvals", headers=headers).json() == []
-        assert "sendMessage" in sent[before:]

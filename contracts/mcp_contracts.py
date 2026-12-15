@@ -88,6 +88,7 @@ class BookOvenSlotRequest(BaseModel):
     required_oven_units: int = Field(ge=1)
     summary: str
     description: str = ""
+    force_override: bool = False
 
 
 class BookOvenSlotResponse(BaseModel):

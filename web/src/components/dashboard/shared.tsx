@@ -31,12 +31,23 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
   const [error, setError] = useState<string | null>(null);
 
   const [ovenFull, setOvenFull] = useState<{ next: string | null } | null>(null);
+  const [editedSlot, setEditedSlot] = useState<string>(
+    card.oven_slot?.slot_start ? card.oven_slot.slot_start.slice(0, 16) : '',
+  );
+  const slotConflict = Boolean(card.slot_conflict || (card.oven_slot && !card.oven_slot.available));
+  const conflictReason = card.slot_conflict_reason || card.oven_slot?.conflict_reason || null;
 
-  async function decide(action: 'approve' | 'reject', slot?: string) {
+  async function decide(action: 'approve' | 'reject', slot?: string, forceOverride = false) {
     setBusy(action);
     setError(null);
     try {
-      await api.decide(card.approval_id, action, action === 'reject' && ovenFull ? t('appr.ovenReason') : undefined, slot);
+      await api.decide(
+        card.approval_id,
+        action,
+        action === 'reject' && ovenFull ? t('appr.ovenReason') : undefined,
+        slot,
+        forceOverride || undefined,
+      );
       onDone();
     } catch (e) {
       if (e instanceof ApiError && e.code.startsWith('oven_full')) {
@@ -50,6 +61,14 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
     } finally {
       setBusy(null);
     }
+  }
+
+  function toOffsetIso(localVal: string): string | undefined {
+    if (!localVal) return undefined;
+    const base = card.oven_slot?.slot_start ?? '';
+    const tzMatch = base.match(/([+-]\d{2}:\d{2}|Z)$/);
+    const suffix = tzMatch ? tzMatch[1] : '+03:00';
+    return localVal.length === 16 ? `${localVal}:00${suffix}` : localVal;
   }
 
   const name = (l: { name_ar: string; name_en: string }) => (locale === 'ar' ? l.name_ar : l.name_en);
@@ -67,6 +86,7 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
         </div>
         <div className="flex flex-wrap gap-1.5">
           {card.card_type === 'escalation' && <Badge tone="warn">{t('appr.escalation')}</Badge>}
+          {slotConflict && <Badge tone="warn">{t('appr.slotConflictBanner')}</Badge>}
           {short ? <Badge tone="warn">{t('appr.shortage')}</Badge> : card.inventory && <Badge tone="ok">{t('appr.stockOk')}</Badge>}
         </div>
       </div>
@@ -121,15 +141,56 @@ export function ApprovalItem({ card, onDone, compact = false }: { card: Approval
         </div>
       )}
 
+      {slotConflict && (
+        <div role="alert" className="mt-3 rounded-xl bg-warn-bg px-3.5 py-2.5 text-sm text-warn">
+          <p className="font-semibold">{t('appr.slotConflictBanner')}</p>
+          {conflictReason && <p className="mt-0.5 text-xs">{conflictReason}</p>}
+        </div>
+      )}
+
       {error && <p role="alert" className="mt-3 text-sm text-bad">{error}</p>}
-      <div className="mt-4 flex gap-2.5">
-        <Button className="flex-1 bg-ok hover:bg-[#23593e] shadow-none" onClick={() => decide('approve')} disabled={busy !== null}>
-          <Check size={17} aria-hidden />{busy === 'approve' ? '...' : t('appr.approve')}
+      <div className="mt-4 flex flex-wrap gap-2.5">
+        <Button
+          className={slotConflict ? 'flex-1 bg-amber-600 hover:bg-amber-700 shadow-none' : 'flex-1 bg-ok hover:bg-[#23593e] shadow-none'}
+          onClick={() => decide('approve', undefined, slotConflict)}
+          disabled={busy !== null}
+        >
+          <Check size={17} aria-hidden />
+          {busy === 'approve' ? '...' : slotConflict ? t('appr.forceOverride') : t('appr.approve')}
         </Button>
         <Button variant="danger" className="flex-1" onClick={() => decide('reject')} disabled={busy !== null}>
           <X size={18} aria-hidden />{busy === 'reject' ? '...' : t('appr.reject')}
         </Button>
       </div>
+      {(slotConflict || ovenFull) && !compact && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-cream-2/60 p-2.5">
+          <label className="text-xs font-medium text-muted" htmlFor={`slot-${card.approval_id}`}>{t('appr.editSlot')}</label>
+          <input
+            id={`slot-${card.approval_id}`}
+            type="datetime-local"
+            value={editedSlot}
+            onChange={(e) => setEditedSlot(e.target.value)}
+            className="min-w-0 flex-1 rounded-lg border border-line bg-white px-2.5 py-1.5 text-sm text-ink"
+          />
+          <Button
+            variant="secondary"
+            onClick={() => decide('approve', toOffsetIso(editedSlot), false)}
+            disabled={busy !== null || !editedSlot}
+          >
+            {t('appr.applyEditedSlot')}
+          </Button>
+        </div>
+      )}
+      {ovenFull && !slotConflict && (
+        <Button
+          variant="secondary"
+          className="mt-2.5 w-full border-amber-300 text-amber-800 hover:bg-amber-50"
+          onClick={() => decide('approve', undefined, true)}
+          disabled={busy !== null}
+        >
+          {t('appr.forceOverride')}
+        </Button>
+      )}
       {ovenFull?.next && (
         <Button variant="secondary" className="mt-2.5 w-full" onClick={() => decide('approve', ovenFull.next!)} disabled={busy !== null}>
           {t('appr.useNextSlot')} {dateTime(ovenFull.next, locale)}

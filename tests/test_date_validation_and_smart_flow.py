@@ -379,6 +379,8 @@ async def test_alternative_slot_selection_and_capacity_vs_lead_time_conflict(
         assert "بحاجة لوقت تحضير أطول" not in r1["customer_reply"]
         assert "1)" in r1["customer_reply"]
         assert "اكتب «الأول»" in r1["customer_reply"]
+        assert "طلب استثنائي لمراجعة المالك" in r1["customer_reply"]
+        assert "نرفع الطلب للمالك للمراجعة كما هو" not in r1["customer_reply"]
 
         first_alt = r1["order_draft"]["suggested_slots"][0]["slot_start"]
         r2 = await engine.process_message(
@@ -391,6 +393,17 @@ async def test_alternative_slot_selection_and_capacity_vs_lead_time_conflict(
         assert r2["oven_slot"]["available"] is True
         assert r2["order_draft"]["requested_datetime"] == first_alt
         assert "إذا كل شي صحيح، اكتب «تأكيد»" in r2["customer_reply"]
+
+        # Once the customer picks an available slot and confirms, it proceeds to owner HITL
+        r3 = await engine.process_message(
+            thread_id=tid,
+            customer_phone="0790000308",
+            customer_name="عميل",
+            text="تأكيد",
+        )
+        assert r3["interrupted"] is True
+        assert r3["approval_card"] is not None
+        assert r3["approval_card"]["slot_conflict"] is False
     finally:
         await engine.shutdown()
 
@@ -542,3 +555,140 @@ def test_echo_summary_distinguishes_lead_time_vs_capacity() -> None:
     assert "جدول الفرن مشغول بهذا الوقت" in summary
     assert "بحاجة لوقت تحضير أطول" not in summary
     assert "1) 26 كانون الأول الساعة 08:00" in summary
+    assert "طلب استثنائي لمراجعة المالك" in summary
+    assert "قد يرفض أو يقترح وقتاً آخر" in summary
+
+    summary_en = render_customer_echo_summary(draft, [], pricing, lang="en", oven_slot=cap_slot)
+    assert "exception for owner review" in summary_en.lower()
+    assert "may reject it or suggest another time" in summary_en.lower()
+
+
+def test_hard_slot_gate_blocks_all_invalid_slot_states():
+    """Missing/short-lead/blackout slots stay hard-blocked; soft capacity escalates after confirm."""
+    from contracts.schemas import OvenSlotCheckResult
+    from src.engine.slot_gate import (
+        evaluate_slot_gate,
+        is_slot_blocking,
+        is_soft_capacity_conflict,
+    )
+
+    confirmed_draft = OrderDraft(
+        customer_phone="0790000399",
+        customer_name="رنا",
+        items=[
+            OrderDraftItem(
+                sku="CAKE-RED-15",
+                name_ar="كيكة ريد فيلفت",
+                name_en="Red Velvet Cake",
+                quantity=1.0,
+                is_custom_cake=True,
+            )
+        ],
+        fulfillment_method="pickup",
+        requested_datetime="2026-12-25T16:00:00+02:00",
+        cake_inscription=CAKE_INSCRIPTION_NONE,
+        customer_confirmed=True,
+        summary_hash="abc123",
+    )
+
+    blocking_cases = [
+        # Missing/empty requested_slot_start
+        OvenSlotCheckResult(
+            requested_slot_start="",
+            requested_slot_end="2026-12-25T18:00:00+02:00",
+            available=True,
+            required_oven_units=1,
+            used_oven_units=0,
+            max_oven_units=6,
+            lead_time_ok=True,
+            min_lead_hours_required=24.0,
+        ),
+        # Capacity full / unavailable
+        OvenSlotCheckResult(
+            requested_slot_start="2026-12-25T16:00:00+02:00",
+            requested_slot_end="2026-12-25T18:00:00+02:00",
+            available=False,
+            required_oven_units=2,
+            used_oven_units=6,
+            max_oven_units=6,
+            lead_time_ok=True,
+            min_lead_hours_required=24.0,
+        ),
+        # Lead-time insufficient even if available flag is True
+        OvenSlotCheckResult(
+            requested_slot_start="2026-12-25T16:00:00+02:00",
+            requested_slot_end="2026-12-25T18:00:00+02:00",
+            available=True,
+            required_oven_units=1,
+            used_oven_units=0,
+            max_oven_units=6,
+            lead_time_ok=False,
+            min_lead_hours_required=24.0,
+        ),
+        # Explicit conflict_reason even if available flag is True
+        OvenSlotCheckResult(
+            requested_slot_start="2026-12-25T16:00:00+02:00",
+            requested_slot_end="2026-12-25T18:00:00+02:00",
+            available=True,
+            required_oven_units=1,
+            used_oven_units=0,
+            max_oven_units=6,
+            lead_time_ok=True,
+            min_lead_hours_required=24.0,
+            conflict_reason="oven_maintenance_blackout",
+        ),
+    ]
+
+    for bad_slot in blocking_cases:
+        assert is_slot_blocking(bad_slot) is True
+        if is_soft_capacity_conflict(bad_slot):
+            # Soft capacity conflict may escalate as an explicit owner exception when confirmed
+            dec_ok = evaluate_slot_gate(
+                draft=confirmed_draft,
+                supported_zones=[],
+                lang="ar",
+                current_summary_hash="abc123",
+                oven_slot=bad_slot,
+            )
+            assert dec_ok.action == "READY_FOR_OWNER_HITL"
+            unconfirmed_draft = confirmed_draft.model_copy(update={"customer_confirmed": False})
+            dec_wait = evaluate_slot_gate(
+                draft=unconfirmed_draft,
+                supported_zones=[],
+                lang="ar",
+                current_summary_hash="abc123",
+                oven_slot=bad_slot,
+            )
+            assert dec_wait.action == "NEEDS_CUSTOMER_CONFIRMATION"
+            assert dec_wait.target_slot == "requested_datetime"
+            continue
+        for lang in ("ar", "en"):
+            decision = evaluate_slot_gate(
+                draft=confirmed_draft,
+                supported_zones=[],
+                lang=lang,
+                current_summary_hash="abc123",
+                oven_slot=bad_slot,
+            )
+            assert decision.action == "NEEDS_CUSTOMER_CONFIRMATION"
+            assert decision.target_slot == "requested_datetime"
+
+    good_slot = OvenSlotCheckResult(
+        requested_slot_start="2026-12-25T16:00:00+02:00",
+        requested_slot_end="2026-12-25T18:00:00+02:00",
+        available=True,
+        required_oven_units=1,
+        used_oven_units=2,
+        max_oven_units=6,
+        lead_time_ok=True,
+        min_lead_hours_required=24.0,
+    )
+    assert is_slot_blocking(good_slot) is False
+    ok_decision = evaluate_slot_gate(
+        draft=confirmed_draft,
+        supported_zones=[],
+        lang="ar",
+        current_summary_hash="abc123",
+        oven_slot=good_slot,
+    )
+    assert ok_decision.action == "READY_FOR_OWNER_HITL"

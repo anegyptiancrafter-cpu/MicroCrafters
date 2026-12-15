@@ -510,21 +510,72 @@ class MenuMatcher:
         )
         return any(m in norm_q or m in low_q for m in _norm_markers(markers))
 
+    @staticmethod
+    def _has_specific_item_mention(norm_q: str, low_q: str) -> bool:
+        """True when a query mentions a concrete bakery item (so don't swallow it as full menu)."""
+        specific_terms = (
+            "كيكه شوك",
+            "كيك شوك",
+            "ريد فيلفت",
+            "لوتس",
+            "سيباستيان",
+            "تشيز كيك",
+            "كنافه",
+            "معمول",
+            "بقلاوه",
+            "وربات",
+            "تيراميسو",
+            "تيرامسو",
+            "براونيز",
+            "براوني",
+            "سينابون",
+            "سينامون",
+            "كوكيز",
+            "red velvet",
+            "cheesecake",
+            "kunafa",
+            "maamoul",
+            "baklava",
+            "warbat",
+            "tiramisu",
+            "brownie",
+            "cinnabon",
+            "cookies",
+            "lotus",
+        )
+        return any(normalize_arabic(t) in norm_q or t in low_q for t in specific_terms)
+
     @classmethod
     def is_menu_browse_request(cls, query_text: str) -> bool:
         """True when the customer asks to browse the menu generally (full or overview)."""
         if cls.is_full_menu_request(query_text):
             return True
         norm_q = normalize_arabic(query_text)
-        low_q = query_text.lower()
+        low_q = (query_text or "").lower()
+        if cls._has_specific_item_mention(norm_q, low_q):
+            return False
         browse_markers = (
             "اصناف ايه",
+            "ايه الاصناف",
             "عندكم اصناف",
             "عندكو اصناف",
             "شو عندكم",
             "شو في عندكم",
             "عندكم ايه",
             "عندكو ايه",
+            "ايه عندكم",
+            "ايش عندكم",
+            "وش عندكم",
+            "شو الاصناف",
+            "الاصناف",
+            "المنتجات",
+            "الاسعار",
+            "عرض الاسعار",
+            "هات المنيو",
+            "ابعت المنيو",
+            "وريني المنيو",
+            "عايز المنيو",
+            "بدي المنيو",
             "المنيو",
             "منيو",
             "مينيو",
@@ -536,10 +587,6 @@ class MenuMatcher:
             "قايمه",
             "كاتالوج",
             "قائمه الاسعار",
-            "ايش عندكم",
-            "وش عندكم",
-            "شو الاصناف",
-            "ايه الاصناف",
             "وريني الاصناف",
             "اعرض الاصناف",
             "what do you have",
@@ -548,31 +595,17 @@ class MenuMatcher:
             "the menu",
             "menu please",
         )
-        return any(m in norm_q or m in low_q for m in _norm_markers(browse_markers)) or low_q.strip() in {
-            "menu",
-            "catalog",
-        }
+        if any(m in norm_q or m in low_q for m in _norm_markers(browse_markers)):
+            return True
+        # Handle code-switched voice phrases like "الـ menu كده لو سمحت الـ menu"
+        return bool(re.search(r"(?<![a-z])(?:menu|catalog|catalogue)(?![a-z])", low_q))
 
     def search_menu_for_inquiry(self, query_text: str, top_k: int = 4) -> list[MenuCatalogItem]:
         """Return top matching catalog items for read-only customer price inquiries."""
         norm_q = normalize_arabic(query_text)
 
-        if self.is_full_menu_request(query_text):
+        if self.is_full_menu_request(query_text) or self.is_menu_browse_request(query_text):
             return list(self.catalog)
-
-        if self.is_menu_browse_request(query_text):
-            if len(self.catalog) <= 12:
-                return list(self.catalog)
-            seen_per_cat: dict[str, int] = {}
-            picked: list[MenuCatalogItem] = []
-            for item in self.catalog:
-                cnt = seen_per_cat.get(item.category, 0)
-                if cnt < 4:
-                    seen_per_cat[item.category] = cnt + 1
-                    picked.append(item)
-                if len(picked) >= max(top_k, 12):
-                    break
-            return picked
 
         amb = self.is_ambiguous_item_query(query_text)
         if amb is not None:

@@ -60,6 +60,7 @@ export interface ApprovalCard {
   lines: OrderLine[]; pricing: Pricing | null;
   inventory: { sufficient: boolean; shortages: IngredientNeed[]; procurement_cost_jod: number } | null;
   oven_slot: { slot_start: string; slot_end: string; available: boolean; conflict_reason: string | null } | null;
+  slot_conflict?: boolean; slot_conflict_reason?: string | null;
   notes: string | null; created_at: string;
 }
 export interface Order {
@@ -102,9 +103,9 @@ export const api = {
   summary: () => request<Summary>('/api/dashboard/summary'),
   inventory: () => request<InventoryRow[]>('/api/dashboard/inventory'),
   approvals: () => request<ApprovalCard[]>('/api/dashboard/approvals'),
-  decide: (id: string, action: 'approve' | 'reject', reason?: string, slot_start?: string) =>
+  decide: (id: string, action: 'approve' | 'reject', reason?: string, slot_start?: string, force_override?: boolean) =>
     request<Record<string, unknown>>(`/api/dashboard/approvals/${encodeURIComponent(id)}/decision`, {
-      method: 'POST', body: JSON.stringify({ action, reason, slot_start }),
+      method: 'POST', body: JSON.stringify({ action, reason, slot_start, force_override }),
     }),
   orders: () => request<Order[]>('/api/dashboard/orders'),
   telegramLink: () => request<{ code: string; bot_username: string | null; url: string | null }>('/api/dashboard/telegram-link'),

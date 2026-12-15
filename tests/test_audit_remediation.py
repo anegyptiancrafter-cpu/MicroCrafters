@@ -916,7 +916,7 @@ async def test_dry_run_blocked_finalizes_card_and_notifies_owner(tmp_path: Path)
             return DryRunReport(
                 approval_id=card.approval_id,
                 passed=False,
-                errors=["Oven capacity exceeded for requested slot"],
+                errors=["PDF dry-run render failed: invalid order template"],
             )
 
         engine.nodes.executor.run_dry_run = fail_dry_run  # type: ignore[method-assign]

@@ -174,6 +174,17 @@ _INQUIRY_MARKERS = tuple(
             "قايمه",
             "كاتالوج",
             "وش عندكم",
+            "ايه عندكم",
+            "ايه الاصناف",
+            "الاصناف",
+            "المنتجات",
+            "الاسعار",
+            "عرض الاسعار",
+            "هات المنيو",
+            "ابعت المنيو",
+            "وريني المنيو",
+            "عايز المنيو",
+            "بدي المنيو",
         )
     )
 )
@@ -420,6 +431,18 @@ class IntentRouter:
             m in norm or m in low for m in _COMPLAINT_MARKERS
         ):
             return _done("complaint_or_issue", "OWNER_ESCALATE", ["complaint_marker"])
+
+        # 4b. Nearest available slot / reschedule request -> deterministic scheduler lookup
+        from src.engine.scheduler import is_nearest_slot_request
+
+        if is_nearest_slot_request(raw):
+            return _done("new_order", "ORDER_FLOW", ["nearest_slot_request"])
+
+        # 4c. Full menu browse request always routes directly to FAST_INQUIRY
+        from src.engine.menu_matcher import MenuMatcher
+
+        if MenuMatcher.is_menu_browse_request(raw):
+            return _done("price_or_delivery_inquiry", "FAST_INQUIRY", ["full_menu_request"])
 
         # 5. Active draft context: preserve mid-order flow unless asking an explicit side question
         if has_active_draft:

@@ -203,6 +203,49 @@ class _ParsedTime:
     invalid_clock: bool = False
 
 
+_NEAREST_SLOT_MARKERS = (
+    "اي وقت فاضي",
+    "أي وقت فاضي",
+    "اقرب وقت",
+    "أقرب وقت",
+    "اقرب موعد",
+    "أقرب موعد",
+    "غير الوقت",
+    "غير الموعد",
+    "مواعيد متاحه",
+    "مواعيد متاحة",
+    "المواعيد المتاحه",
+    "المواعيد المتاحة",
+    "امتي فاضي",
+    "امتى فاضي",
+    "متي فاضي",
+    "متى فاضي",
+    "موعد ثاني",
+    "موعد تاني",
+    "وقت ثاني",
+    "وقت تاني",
+    "وقت فاضي",
+    "اقرب فرصه",
+    "nearest slot",
+    "next available",
+    "any free slot",
+    "available slots",
+    "earliest slot",
+    "another time",
+    "other time",
+)
+
+
+def is_nearest_slot_request(text: str) -> bool:
+    """True when the customer asks for the nearest/any available oven slot."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    norm = normalize_arabic(raw)
+    low = raw.lower()
+    return any(normalize_arabic(m) in norm or m in low for m in _NEAREST_SLOT_MARKERS)
+
+
 def _infer_year_for_month_day(
     month: int,
     day: int,
@@ -1185,6 +1228,26 @@ class OvenScheduler:
             if b_start < slot_end and b_end > slot_start:
                 used += int(booking.get("required_oven_units") or 1)
         return used
+
+    def find_next_available_slots(
+        self,
+        existing_bookings: list[dict[str, Any]],
+        *,
+        req_units: int = 1,
+        min_lead_hours: float = 2.0,
+        reference_now: datetime | None = None,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Return the next real available oven slots starting from `reference_now` (or now)."""
+        now = self.current_time(reference_now)
+        return self._find_nearest_available_slots(
+            start_from=now,
+            req_units=max(1, req_units),
+            min_lead_hours=max(0.0, min_lead_hours),
+            existing_bookings=existing_bookings,
+            now=now,
+            limit=limit,
+        )
 
     def _find_nearest_available_slots(
         self,

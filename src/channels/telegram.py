@@ -631,6 +631,12 @@ class TelegramAdapter:
             }
 
         action = "approve" if op == "a" else "reject"
+        rec_card = rec.get("card") or {}
+        rec_oven = rec_card.get("oven_slot") or {}
+        has_slot_conflict = bool(
+            rec_card.get("slot_conflict")
+            or (rec_oven and rec_oven.get("available") is False)
+        )
         await _ack("جاري التنفيذ..." if op == "a" else "تم تسجيل الرفض...")
         claimed, outcome = await resume_hitl_decision(
             self.engine,
@@ -639,6 +645,7 @@ class TelegramAdapter:
                 action=action,  # type: ignore[arg-type]
                 owner_reason="رفض من المالك عبر تيليجرام" if op == "r" else None,
                 decided_by=f"owner_telegram:{owner_ref}",
+                force_override=bool(op == "a" and has_slot_conflict),
             ),
             is_approval_id=True,
         )
