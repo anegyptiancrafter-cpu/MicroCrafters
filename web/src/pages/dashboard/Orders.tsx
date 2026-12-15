@@ -12,6 +12,8 @@ function Row({ o, onChanged }: { o: Order; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(false);
   const [resend, setResend] = useState<'idle' | 'busy' | 'ok' | 'fail'>('idle');
+  const [dlBusy, setDlBusy] = useState(false);
+  const [dlErr, setDlErr] = useState(false);
   const tone = o.status === 'confirmed' ? 'ok' : o.status === 'rejected' ? 'bad' : 'neutral';
   const label = o.status === 'confirmed' ? t('orders.confirmed') : o.status === 'completed' ? t('orders.completed') : o.status;
   const complete = async (e: React.MouseEvent) => {
@@ -23,6 +25,25 @@ function Row({ o, onChanged }: { o: Order; onChanged: () => void }) {
     e.stopPropagation();
     setResend('busy');
     try { await api.resendInvoice(o.order_id); setResend('ok'); } catch { setResend('fail'); }
+  };
+  const openInvoice = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setDlBusy(true); setDlErr(false);
+    try {
+      const blob = await api.invoicePdf(o.order_id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${o.order_id}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch {
+      setDlErr(true);
+    } finally {
+      setDlBusy(false);
+    }
   };
   return (
     <>
@@ -67,7 +88,12 @@ function Row({ o, onChanged }: { o: Order; onChanged: () => void }) {
                 </span>
               )}
               {o.invoice_url && (
-                <a href={o.invoice_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-white px-3 py-1.5 font-medium text-ink hover:bg-cream-2"><Download size={15} aria-hidden />{t('orders.invoice')}</a>
+                <span className="inline-flex items-center gap-2">
+                  <Button size="sm" variant="secondary" disabled={dlBusy} onClick={openInvoice}>
+                    <Download size={15} aria-hidden />{t('orders.invoice')}
+                  </Button>
+                  {dlErr && <span role="alert" className="text-xs text-bad">{t('orders.complete.fail')}</span>}
+                </span>
               )}
             </div>
           </td>

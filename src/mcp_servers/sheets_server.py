@@ -455,11 +455,29 @@ class SheetsBackend:
                     req.owner_notes or "",
                     now_iso,
                 ]
-                ws.append_row(row_values, value_input_option="USER_ENTERED")
+                existing_ids = ws.col_values(1)
+                target_row = next(
+                    (
+                        idx
+                        for idx, cell_val in enumerate(existing_ids, start=1)
+                        if str(cell_val).strip() == req.order_id
+                    ),
+                    None,
+                )
+                if target_row is not None:
+                    end_col = chr(ord("A") + len(row_values) - 1)
+                    ws.update(
+                        values=[row_values],
+                        range_name=f"A{target_row}:{end_col}{target_row}",
+                        value_input_option="USER_ENTERED",
+                    )
+                    sheet_row_id = f"gsheet:{req.order_id}:r{target_row}"
+                else:
+                    ws.append_row(row_values, value_input_option="USER_ENTERED")
+                    sheet_row_id = f"gsheet:{req.order_id}"
                 backend = "google_sheets+sqlite"
-                sheet_row_id = f"gsheet:{req.order_id}"
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Google Sheets append failed (%s); kept SQLite mirror.", exc)
+                logger.warning("Google Sheets upsert failed (%s); kept SQLite mirror.", exc)
         elif not self.settings.local_fallback:
             raise RuntimeError("Google Sheets credentials missing and LOCAL_FALLBACK=false")
 

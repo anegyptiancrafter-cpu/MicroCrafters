@@ -18,6 +18,10 @@ from src.sqlite_utils import connect_sqlite, ensure_wal_mode
 GENESIS_HASH = "0" * 64
 
 
+class EffectInProgressError(RuntimeError):
+    """Raised when an external effect claim is already held in_progress by another attempt."""
+
+
 class AuditLedger:
     """Append-only hash-chained ledger plus idempotent HITL CAS & privacy tables."""
 
@@ -679,18 +683,49 @@ class AuditLedger:
             conn.commit()
         return True
 
-    def claim_telegram_update(self, update_id: int, chat_hash: str) -> bool:
-        """Idempotently claim a Telegram update_id (handles polling/webhook retries)."""
-        now_iso = datetime.now(UTC).isoformat()
+    def claim_telegram_update(
+        self, update_id: int, chat_hash: str, *, stale_after_seconds: float = 120.0
+    ) -> bool:
+        """Idempotently claim a Telegram update_id (handles polling/webhook retries).
+
+        Rows marked 'done' are strictly deduplicated. Rows marked 'error', or 'processing'
+        rows older than ``stale_after_seconds`` (e.g. from a crashed worker), are reclaimed.
+        """
+        now_dt = datetime.now(UTC)
+        now_iso = now_dt.isoformat()
         with contextlib.closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE;")
             existing = conn.execute(
-                "SELECT update_id FROM telegram_update_dedup WHERE update_id = ?",
+                "SELECT status, received_at FROM telegram_update_dedup WHERE update_id = ?",
                 (update_id,),
             ).fetchone()
             if existing is not None:
+                status = str(existing["status"] or "")
+                if status == "done":
+                    conn.commit()
+                    return False
+                reclaim = status == "error"
+                if not reclaim and status == "processing":
+                    try:
+                        received_dt = datetime.fromisoformat(str(existing["received_at"]))
+                        if received_dt.tzinfo is None:
+                            received_dt = received_dt.replace(tzinfo=UTC)
+                        reclaim = (now_dt - received_dt).total_seconds() >= stale_after_seconds
+                    except (TypeError, ValueError):
+                        reclaim = True
+                if not reclaim:
+                    conn.commit()
+                    return False
+                conn.execute(
+                    """
+                    UPDATE telegram_update_dedup
+                    SET chat_hash = ?, status = 'processing', received_at = ?, completed_at = NULL
+                    WHERE update_id = ?
+                    """,
+                    (chat_hash, now_iso, update_id),
+                )
                 conn.commit()
-                return False
+                return True
             conn.execute(
                 """
                 INSERT INTO telegram_update_dedup (update_id, chat_hash, status, received_at)
@@ -1027,6 +1062,17 @@ class AuditLedger:
             )
             conn.commit()
             return "proceed"
+
+    def get_inventory_deduction(self, order_id: str) -> dict[str, Any] | None:
+        """Return a previously committed inventory deduction payload, if any."""
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM inventory_deductions WHERE order_id = ?",
+                (order_id,),
+            ).fetchone()
+        if row is None or not row["payload_json"]:
+            return None
+        return dict(json.loads(str(row["payload_json"])))
 
     def mark_effect_committed(
         self,

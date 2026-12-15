@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import logging
 import uuid
@@ -19,6 +20,7 @@ from src.channels.cards import render_finalized_card_html
 from src.channels.privacy import PseudonymService
 from src.engine.display import display_order_ref, format_slot_display
 from src.observability.tracing import redact_secrets, trace_inbound, traced_span
+from src.tenancy import current_tenant
 
 if TYPE_CHECKING:
     from src.graph.workflow import MicroCraftWorkflowEngine
@@ -81,7 +83,8 @@ async def _resume_hitl_decision(
         if is_approval_id
         else ledger.get_dispatch_record(identifier)
     )
-    lock_key = str(rec["thread_id"]) if rec else identifier
+    raw_lock_key = str(rec["thread_id"]) if rec else identifier
+    lock_key = f"{current_tenant() or 'shared'}:{raw_lock_key}"
     lock = _RESUME_LOCKS.get(lock_key)
     if lock is None:
         lock = asyncio.Lock()
@@ -173,6 +176,16 @@ async def _resume_hitl_decision_locked(
         res = await engine.resume_hitl(thread_id=rec["thread_id"], decision=decision)
         return True, res
 
+    if decision.action == "edit" and (
+        (rec.get("card") or {}).get("card_type") == "deposit_followup"
+    ):
+        return False, {
+            "error": "edit_not_supported",
+            "status": "edit_not_supported",
+            "approval_id": rec.get("approval_id"),
+            "detail": "deposit_followup cards only support approve or reject.",
+        }
+
     if decision.action == "approve" and (
         (rec.get("card") or {}).get("card_type") == "deposit_followup"
     ) and ledger.get_runtime_kv("system_paused") == "true":
@@ -230,6 +243,21 @@ async def _execute_deposit_followup_decision(
     card = OwnerApprovalCard.model_validate(rec["card"])
 
     if decision.action == "approve" and ledger.get_runtime_kv("system_paused") == "true":
+        ledger.release_hitl_claim(card.run_id)
+        if card.channel == "telegram":
+            owner_chat = PseudonymService(ledger, engine.settings).resolve_owner_telegram_chat_id()
+            if owner_chat:
+                with contextlib.suppress(Exception):
+                    await gateway.send_telegram_text(
+                        SendTelegramTextRequest(
+                            chat_id=owner_chat,
+                            text=html.escape(
+                                f"⏸️ تم إيقاف إرسال تذكير العربون للبطاقة {card.approval_id} مؤقتاً "
+                                "لأن النظام متوقف (/pause). البطاقة ما زالت معلقة — استخدم /resume للمتابعة."
+                            ),
+                            thread_id=card.thread_id,
+                        )
+                    )
         return False, {
             "error": "system_paused",
             "status": "paused",
@@ -245,14 +273,72 @@ async def _execute_deposit_followup_decision(
             effect_key="send_deposit_followup_reminder",
             compensating_action="owner_manual_followup",
         )
+        if eff_state == "in_progress":
+            return False, {
+                "error": "effect_in_progress",
+                "status": "in_progress",
+                "approval_id": card.approval_id,
+                "detail": "Deposit follow-up reminder is already in progress.",
+            }
         if eff_state != "already_committed":
             reminder_text = (
                 f"مرحباً {card.customer_name}، تذكير لطيف بخصوص العربون للطلب/المرجع "
                 f"({card.existing_order_id or card.approval_id}) لتثبيت موعد التحضير بالفرن."
             )
             privacy = PseudonymService(ledger, engine.settings)
-            cust_chat = privacy.lookup_chat_id_by_ref("telegram", card.customer_phone)
-            if card.channel == "telegram" and cust_chat:
+            if card.channel == "telegram":
+                cust_chat = privacy.lookup_chat_id_by_ref("telegram", card.customer_phone)
+                if not cust_chat:
+                    ledger.mark_effect_failed(
+                        approval_id=card.approval_id,
+                        effect_key="send_deposit_followup_reminder",
+                        error_msg="missing_telegram_chat_id",
+                    )
+                    ledger.close_claimed_hitl(card.run_id, "failed:missing_chat_id")
+                    ledger.append(
+                        thread_id=card.thread_id,
+                        run_id=card.run_id,
+                        event_type="deposit_followup_missing_chat_id",
+                        actor=decision.decided_by,
+                        payload={
+                            "approval_id": card.approval_id,
+                            "order_id": card.existing_order_id,
+                        },
+                    )
+                    owner_chat = privacy.resolve_owner_telegram_chat_id()
+                    if owner_chat:
+                        with contextlib.suppress(Exception):
+                            await gateway.send_telegram_text(
+                                SendTelegramTextRequest(
+                                    chat_id=owner_chat,
+                                    text=html.escape(
+                                        f"⚠️ تعذر إرسال تذكير العربون للطلب "
+                                        f"{card.existing_order_id or card.approval_id}: "
+                                        "لا يوجد معرّف تيليجرام للعميل في الخزنة (لم يُرسل عبر واتساب)."
+                                    ),
+                                    thread_id=card.thread_id,
+                                )
+                            )
+                    if rec.get("delivery_message_id") and rec.get("owner_target"):
+                        with contextlib.suppress(Exception):
+                            await gateway.finalize_telegram_approval_card(
+                                FinalizeTelegramCardRequest(
+                                    chat_id=str(rec["owner_target"]),
+                                    message_id=str(rec["delivery_message_id"]),
+                                    updated_html=render_finalized_card_html(
+                                        card,
+                                        "تعذر الإرسال — معرّف العميل مفقود ⚠️",
+                                        decision.decided_by,
+                                    ),
+                                    thread_id=card.thread_id,
+                                )
+                            )
+                    return False, {
+                        "error": "missing_telegram_chat_id",
+                        "status": "failed",
+                        "approval_id": card.approval_id,
+                        "detail": "Telegram customer chat_id not found in vault; WhatsApp fallback refused.",
+                    }
                 d_res = await gateway.send_telegram_text(
                     SendTelegramTextRequest(
                         chat_id=cust_chat,
@@ -310,8 +396,8 @@ async def _execute_deposit_followup_decision(
     }
 
 
-def _status_summary_ar(engine: MicroCraftWorkflowEngine, user_ref: str) -> str:
-    last = engine.nodes.gateway._sheets_backend.read_customer_last_order(user_ref)
+async def _status_summary_ar(engine: MicroCraftWorkflowEngine, user_ref: str) -> str:
+    last = await engine.nodes.gateway.read_customer_last_order(user_ref)
     if not last:
         return "ما عندك طلبيات مسجلة حالياً. ابعت طلبك كتابة أو بصوت وأنا بجهزه لك."
     pricing = last.get("pricing") or {}
@@ -363,7 +449,17 @@ async def _handle_inbound(
     max_chars = settings.telegram_max_text_chars
     clean_text = (message.text or "").strip()
     if len(clean_text) > max_chars:
-        clean_text = clean_text[:max_chars]
+        return {
+            "thread_id": thread_id,
+            "run_id": run_id,
+            "status": "completed",
+            "interrupted": False,
+            "execution_path": "TEXT_TOO_LONG",
+            "customer_reply": (
+                f"رسالتك طويلة شوي (أكثر من {max_chars} حرف). "
+                "لطفاً اختصر طلبك أو اقسمه على رسالتين عشان نضمن دقة كل التفاصيل."
+            ),
+        }
 
     # Handle commands consistently
     if message.kind == "command" or clean_text.startswith("/"):
@@ -438,7 +534,7 @@ async def _handle_inbound(
             }
 
         if cmd == "/status":
-            reply = _status_summary_ar(engine, message.user_ref)
+            reply = await _status_summary_ar(engine, message.user_ref)
             return {
                 "thread_id": thread_id,
                 "run_id": run_id,
@@ -573,11 +669,14 @@ async def _handle_inbound(
                 if not pending:
                     reply = "لا توجد بطاقات موافقة معلقة حالياً."
                 else:
+                    display_cap = 10
                     lines = [
                         f"• {p['approval_id']} ({p['card'].get('card_type')}) — {p['dispatched_at'][:16]}"
-                        for p in pending[:10]
+                        for p in pending[:display_cap]
                     ]
                     reply = f"البطاقات المعلقة ({len(pending)}):\n" + "\n".join(lines)
+                    if len(pending) > display_cap:
+                        reply += f"\n… وهناك {len(pending) - display_cap} بطاقة أخرى. اعرض الباقي من لوحة التحكم."
                 return {
                     "thread_id": thread_id,
                     "run_id": run_id,
@@ -588,12 +687,41 @@ async def _handle_inbound(
                 }
 
             if cmd == "/today":
-                orders = await engine.nodes.gateway.list_orders(status="confirmed")
-                bookings = await engine.nodes.gateway.list_oven_bookings()
+                from datetime import timedelta, timezone
+                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+                try:
+                    tz = ZoneInfo(settings.timezone)
+                except ZoneInfoNotFoundError:
+                    tz = timezone(timedelta(hours=3))
+                today_iso = datetime.now(tz).date().isoformat()
+
+                def _is_today(raw_ts: Any) -> bool:
+                    s = str(raw_ts or "").strip()
+                    if not s:
+                        return False
+                    try:
+                        dt = datetime.fromisoformat(s)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=UTC)
+                        return dt.astimezone(tz).date().isoformat() == today_iso
+                    except ValueError:
+                        return s[:10] == today_iso
+
+                orders = [
+                    o
+                    for o in await engine.nodes.gateway.list_orders(status="confirmed")
+                    if _is_today(o.get("scheduled_slot_start") or o.get("updated_at"))
+                ]
+                bookings = [
+                    b
+                    for b in await engine.nodes.gateway.list_oven_bookings()
+                    if _is_today(b.get("slot_start"))
+                ]
                 reply = (
-                    f"📊 ملخص اليوم:\n"
-                    f"• طلبيات مؤكدة: {len(orders)}\n"
-                    f"• حجوزات الفرن النشطة: {len(bookings)}"
+                    f"📊 ملخص اليوم ({today_iso}):\n"
+                    f"• طلبيات مؤكدة اليوم: {len(orders)}\n"
+                    f"• حجوزات الفرن اليوم: {len(bookings)}"
                 )
                 return {
                     "thread_id": thread_id,

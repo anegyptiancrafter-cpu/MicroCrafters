@@ -22,6 +22,7 @@ import sqlite3
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -32,7 +33,12 @@ from pydantic import BaseModel, Field
 from contracts.schemas import InboundMessage, OwnerApprovalCard, OwnerDecision
 from src.channels.base import handle_inbound, resume_hitl_decision
 from src.sqlite_utils import connect_sqlite
-from src.tenancy import ensure_tenant, set_tenant, tenant_for_user, tenant_scope
+from src.tenancy import (
+    create_owner_link_token,
+    ensure_tenant,
+    tenant_for_user,
+    tenant_scope,
+)
 
 try:  # psycopg only exists when Postgres support is installed
     import psycopg
@@ -253,7 +259,6 @@ def _line(raw: dict[str, Any]) -> dict[str, Any]:
         "unit_price_jod": float(raw.get("unit_price_jod") or 0),
         "line_total_jod": float(raw.get("line_total_jod") or 0),
         "inscription": raw.get("custom_inscription"),
-        "contains_allergens": [],
     }
 
 
@@ -323,7 +328,6 @@ def adapt_approval(rec: dict[str, Any]) -> dict[str, Any]:
             if oven
             else None
         ),
-        "allergy_warning": None,
         "notes": card.get("considered_summary") or None,
         "created_at": card.get("created_at") or rec.get("dispatched_at") or "",
     }
@@ -340,9 +344,8 @@ def adapt_order(raw: dict[str, Any]) -> dict[str, Any]:
         "slot_start": raw.get("scheduled_slot_start"),
         "lines": [_line(x) for x in (raw.get("lines") or [])],
         "pricing": _pricing(raw.get("pricing")) or {},
-        "invoice_url": f"/api/invoices/{oid}.pdf" if raw.get("invoice_path") else None,
+        "invoice_url": f"/api/dashboard/orders/{oid}/invoice" if raw.get("invoice_path") else None,
         "created_at": raw.get("updated_at") or "",
-        "allergy_warning": None,
     }
 
 
@@ -376,17 +379,17 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
 
     async def current_user(
         request: Request, authorization: Annotated[str | None, Header()] = None
-    ) -> dict[str, Any]:
+    ) -> AsyncIterator[dict[str, Any]]:
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(status_code=401, detail="missing_token")
         user = await asyncio.to_thread(_auth(request).verify_token, authorization[7:].strip())
         if user is None:
             raise HTTPException(status_code=401, detail="invalid_token")
-        # Every dashboard request runs inside the caller's own bakery data space.
+        # Every dashboard request runs inside the caller's own bakery data space and resets on exit.
         tenant = tenant_for_user(user["user_id"])
         await asyncio.to_thread(ensure_tenant, request.app.state.engine, tenant)
-        set_tenant(tenant)
-        return user
+        with tenant_scope(tenant):
+            yield user
 
     User = Annotated[dict[str, Any], Depends(current_user)]  # noqa: N806
 
@@ -395,11 +398,11 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
 
     @router.post("/api/auth/signup", status_code=201)
     async def signup(payload: SignupRequest, request: Request) -> dict[str, Any]:
-        return _auth(request).signup(payload)
+        return await asyncio.to_thread(_auth(request).signup, payload)
 
     @router.post("/api/auth/login")
     async def login(payload: LoginRequest, request: Request) -> dict[str, Any]:
-        return _auth(request).login(payload)
+        return await asyncio.to_thread(_auth(request).login, payload)
 
     @router.get("/api/auth/me")
     async def me(user: User) -> dict[str, Any]:
@@ -407,12 +410,9 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
 
     bot_username_cache: dict[str, tuple[str, float]] = {}
 
-    @router.get("/api/dashboard/telegram-link")
-    async def telegram_link(request: Request, user: User) -> dict[str, Any]:
-        """Bakery-specific Telegram deep link: customers opening it are routed to this bakery."""
+    async def _resolve_bot_username(request: Request) -> str:
         from src.mcp_servers import telegram_server
 
-        tenant = tenant_for_user(user["user_id"])
         token = (request.app.state.settings.telegram_bot_token or "").strip()
         token_key = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else "none"
         now_mono = time.monotonic()
@@ -426,10 +426,38 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
                 username = ""
             if username:
                 bot_username_cache[token_key] = (username, now_mono + 600.0)
+        return username
+
+    @router.get("/api/dashboard/telegram-link")
+    async def telegram_link(request: Request, user: User) -> dict[str, Any]:
+        """Bakery-specific Telegram deep link: customers opening it are routed to this bakery."""
+        tenant = tenant_for_user(user["user_id"])
+        username = await _resolve_bot_username(request)
         return {
             "code": tenant,
             "bot_username": username or None,
             "url": f"https://t.me/{username}?start={tenant}" if username else None,
+        }
+
+    @router.post("/api/dashboard/telegram-owner-link")
+    async def telegram_owner_link(request: Request, user: User) -> dict[str, Any]:
+        """Issue a short-lived one-time deep link to bind this bakery's owner Telegram chat_id."""
+        tenant = tenant_for_user(user["user_id"])
+        ttl_sec = 900
+        raw_token = await asyncio.to_thread(
+            create_owner_link_token,
+            request.app.state.settings.sqlite_db_file,
+            tenant,
+            ttl_seconds=ttl_sec,
+        )
+        username = await _resolve_bot_username(request)
+        code = f"link_{raw_token}"
+        return {
+            "code": code,
+            "deep_link_command": f"/start {code}",
+            "bot_username": username or None,
+            "url": f"https://t.me/{username}?start={code}" if username else None,
+            "expires_in_seconds": ttl_sec,
         }
 
     @router.get("/api/dashboard/menu")
@@ -513,6 +541,35 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
         out = [adapt_order(r) for r in rows]
         out.sort(key=lambda o: o["created_at"], reverse=True)
         return out
+
+    @router.get("/api/dashboard/orders/{order_id}/invoice")
+    async def order_invoice_pdf(order_id: str, request: Request, _u: User) -> Any:
+        """Serve the tenant-scoped PDF invoice for an authenticated bakery owner."""
+        from pathlib import Path
+
+        from fastapi.responses import Response
+
+        from src.mcp_servers.invoice_server import load_invoice_pdf
+
+        if Path(order_id).name != order_id or "/" in order_id or ".." in order_id or not order_id:
+            raise HTTPException(status_code=400, detail="invalid_order_id")
+        eng = _engine(request)
+        settings = request.app.state.settings
+        rows = await eng.nodes.gateway.list_orders()
+        if not any(r.get("order_id") == order_id for r in rows):
+            raise HTTPException(status_code=404, detail="order_not_found")
+        pdf = await asyncio.to_thread(load_invoice_pdf, settings, order_id)
+        if not pdf:
+            raise HTTPException(status_code=404, detail="invoice_not_found")
+        safe_name = f"{order_id}.pdf"
+        return Response(
+            content=pdf,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{safe_name}"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @router.post("/api/dashboard/orders/{order_id}/complete")
     async def complete_order(order_id: str, request: Request, _u: User) -> dict[str, Any]:
@@ -798,7 +855,6 @@ def build_router(timezone_name: str = "Asia/Amman") -> APIRouter:
                     "deposit_jod": (a["pricing"] or {}).get("deposit_required_jod"),
                     "delivery": a["delivery_zone"] or a["delivery_mode"],
                     "slot": (a["oven_slot"] or {}).get("slot_start"),
-                    "allergy_warning": a["allergy_warning"],
                 }
                 for a in pending[:15]
             ],

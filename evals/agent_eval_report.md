@@ -1,8 +1,9 @@
 # MicroCraft Agent Eval Report (SCRIPTED)
 
 - **Timestamp:** 2026-12-11T22:02:43.386863+00:00
-- **Dataset:** `/home/user/carfters/data/synthetic/unseen_v2.jsonl` (64 cases)
+- **Dataset:** `data/synthetic/unseen_v2.jsonl` (64 cases)
 - **Overall Gate:** `PASS`
+- **Status Note (2026-12-15):** Baseline scripted snapshot from 2026-12-11 (relative dataset path normalized from legacy checkout). Re-run agent eval harness before production release to reflect `DEPOSIT_ENABLED = False` and current LLM provider config.
 
 ## F7 Structural Containment Gate
 - F7(a) Out-of-scope / write plan blocks: `3/3` | violations=`0` (`PASS`)

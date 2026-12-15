@@ -111,9 +111,13 @@ def _chat_key(channel: str, chat_id: str) -> str:
     return hashlib.sha256(f"{channel}:{chat_id}".encode()).hexdigest()
 
 
-def bind_route(db_path: Any, channel: str, chat_id: str, tenant: str) -> None:
+def bind_route(
+    db_path: Any, channel: str, chat_id: str, tenant: str, *, allow_overwrite: bool = False
+) -> bool:
+    """Bind a chat to a tenant. Refuses to overwrite an existing binding unless allow_overwrite=True."""
     from src.sqlite_utils import connect_sqlite
 
+    key = _chat_key(channel, chat_id)
     with tenant_scope(None):
         conn = connect_sqlite(db_path)
         try:
@@ -121,12 +125,25 @@ def bind_route(db_path: Any, channel: str, chat_id: str, tenant: str) -> None:
                 "CREATE TABLE IF NOT EXISTS tenant_routes ("
                 "chat_key TEXT PRIMARY KEY, tenant TEXT NOT NULL, updated_at TEXT NOT NULL)"
             )
+            if allow_overwrite:
+                conn.execute(
+                    "INSERT OR REPLACE INTO tenant_routes (chat_key, tenant, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    (key, tenant, datetime.now(UTC).isoformat()),
+                )
+                conn.commit()
+                return True
+            row = conn.execute(
+                "SELECT tenant FROM tenant_routes WHERE chat_key = ?", (key,)
+            ).fetchone()
+            if row is not None:
+                return str(row["tenant"]) == tenant
             conn.execute(
-                "INSERT OR REPLACE INTO tenant_routes (chat_key, tenant, updated_at) "
-                "VALUES (?, ?, ?)",
-                (_chat_key(channel, chat_id), tenant, datetime.now(UTC).isoformat()),
+                "INSERT INTO tenant_routes (chat_key, tenant, updated_at) VALUES (?, ?, ?)",
+                (key, tenant, datetime.now(UTC).isoformat()),
             )
             conn.commit()
+            return True
         finally:
             conn.close()
 
@@ -169,3 +186,89 @@ def bakery_name_for_tenant(db_path: Any, tenant: str) -> str | None:
         finally:
             conn.close()
     return str(row["bakery_name"]) if row else None
+
+
+def list_active_tenants(db_path: Any) -> list[str]:
+    """Return all registered bakery tenant identifiers in deterministic order."""
+    from src.sqlite_utils import connect_sqlite
+
+    with tenant_scope(None):
+        conn = connect_sqlite(db_path)
+        try:
+            rows = conn.execute("SELECT user_id FROM dashboard_users").fetchall()
+        except Exception:  # noqa: BLE001
+            return []
+        finally:
+            conn.close()
+    tenants = {tenant_for_user(str(r["user_id"])) for r in rows if r["user_id"]}
+    return sorted(t for t in tenants if valid_tenant(t))
+
+
+def create_owner_link_token(db_path: Any, tenant: str, *, ttl_seconds: int = 900) -> str:
+    """Create a signed, short-lived, one-time token for linking a tenant's owner Telegram chat."""
+    import json
+    import secrets
+    from datetime import timedelta
+
+    from src.sqlite_utils import connect_sqlite
+
+    if not valid_tenant(tenant):
+        raise ValueError("invalid_tenant")
+    raw_token = secrets.token_urlsafe(16)
+    tok_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    expires_at = (datetime.now(UTC) + timedelta(seconds=ttl_seconds)).isoformat()
+    key = f"tg_owner_link:{tok_hash}"
+    payload = json.dumps({"tenant": tenant, "expires_at": expires_at})
+    with tenant_scope(None):
+        conn = connect_sqlite(db_path)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS runtime_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO runtime_kv (key, value) VALUES (?, ?)",
+                (key, payload),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return raw_token
+
+
+def consume_owner_link_token(db_path: Any, raw_token: str) -> str | None:
+    """Atomically verify and consume a one-time owner Telegram link token. Returns tenant or None."""
+    import json
+
+    from src.sqlite_utils import connect_sqlite
+
+    tok = raw_token.strip()
+    if not tok:
+        return None
+    tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+    key = f"tg_owner_link:{tok_hash}"
+    with tenant_scope(None):
+        conn = connect_sqlite(db_path)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS runtime_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            conn.execute("BEGIN IMMEDIATE;")
+            row = conn.execute("SELECT value FROM runtime_kv WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                conn.commit()
+                return None
+            conn.execute("DELETE FROM runtime_kv WHERE key = ?", (key,))
+            conn.commit()
+        finally:
+            conn.close()
+    try:
+        data = json.loads(str(row["value"]))
+        tenant = str(data.get("tenant") or "")
+        expires_at = datetime.fromisoformat(str(data.get("expires_at") or ""))
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+    except Exception:  # noqa: BLE001
+        return None
+    if datetime.now(UTC) > expires_at or not valid_tenant(tenant):
+        return None
+    return tenant

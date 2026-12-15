@@ -117,7 +117,33 @@ class ProactiveScheduler:
         }
 
     async def run_tick(self, *, now: datetime | None = None) -> dict[str, Any]:
-        """Run one bounded scheduler sweep across all three proactive jobs."""
+        """Run one bounded scheduler sweep across shared + all active bakery tenants."""
+        from src.tenancy import current_tenant, ensure_tenant, list_active_tenants, tenant_scope
+
+        if current_tenant() is not None:
+            return await self._run_tick_scoped(now=now)
+
+        shared_res = await self._run_tick_scoped(now=now)
+        tenants = await asyncio.to_thread(list_active_tenants, self.settings.sqlite_db_file)
+        tenant_results: dict[str, dict[str, Any]] = {}
+        for tenant in tenants:
+            try:
+                await asyncio.to_thread(ensure_tenant, self.engine, tenant)
+                with tenant_scope(tenant):
+                    tenant_results[tenant] = await self._run_tick_scoped(now=now)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Proactive scheduler failed for tenant %s: %s",
+                    tenant,
+                    redact_secrets(str(exc)),
+                )
+                tenant_results[tenant] = {"status": "error", "error": type(exc).__name__}
+        if tenant_results:
+            return {**shared_res, "tenants": tenant_results}
+        return shared_res
+
+    async def _run_tick_scoped(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """Run one bounded scheduler sweep inside the active tenant scope."""
         if self.is_paused():
             self.ledger.append(
                 thread_id="scheduler-proactive",
@@ -315,7 +341,7 @@ class ProactiveScheduler:
                             "customer_phone": str(ord_row.get("customer_phone") or ""),
                             "customer_name": str(ord_row.get("customer_name") or "عميل"),
                             "deposit_jod": dep,
-                            "channel": "telegram",
+                            "channel": "telegram" if tid.startswith("telegram:") else "whatsapp",
                         }
                     )
             except ValueError:
@@ -364,7 +390,7 @@ class ProactiveScheduler:
                         run_id=card.run_id,
                         thread_id=card.thread_id,
                         body_html=render_telegram_approval_card_html(card),
-                        buttons=telegram_card_keyboard(card.approval_id),
+                        buttons=telegram_card_keyboard(card.approval_id, allow_edit=False),
                     )
                 )
                 self.ledger.record_card_delivery(
