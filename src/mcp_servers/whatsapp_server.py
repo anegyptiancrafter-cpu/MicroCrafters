@@ -350,8 +350,11 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _backend() -> WhatsAppBackend:
+    from src.tenancy import current_tenant
+
     s = get_active_settings()
     key = (
+        current_tenant(),
         str(s.sqlite_db_path),
         s.database_url,
         s.whatsapp_phone_number_id,

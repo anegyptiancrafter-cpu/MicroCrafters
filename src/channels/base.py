@@ -89,15 +89,15 @@ async def _resume_hitl_decision(
     if lock is None:
         lock = asyncio.Lock()
         _RESUME_LOCKS[lock_key] = lock
-    async with lock:
-        try:
+    try:
+        async with lock:
             return await _resume_hitl_decision_locked(
                 engine, identifier, decision, is_approval_id=is_approval_id
             )
-        finally:
-            # Event-loop single-threaded: safe to evict an idle lock with no waiters.
-            if not lock.locked() and not getattr(lock, "_waiters", None):
-                _RESUME_LOCKS.pop(lock_key, None)
+    finally:
+        # Event-loop single-threaded: safe to evict an idle lock with no waiters.
+        if not lock.locked() and not getattr(lock, "_waiters", None):
+            _RESUME_LOCKS.pop(lock_key, None)
 
 
 async def _resume_hitl_decision_locked(

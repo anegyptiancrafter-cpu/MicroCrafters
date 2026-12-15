@@ -579,8 +579,11 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _backend() -> SheetsBackend:
+    from src.tenancy import current_tenant
+
     s = get_active_settings()
     key = (
+        current_tenant(),
         str(s.sqlite_db_path),
         s.database_url,
         str(s.menu_catalog_path),
